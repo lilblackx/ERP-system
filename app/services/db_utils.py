@@ -110,6 +110,21 @@ def es_conexion_perdida(exc: BaseException) -> bool:
     return False
 
 
+def es_base_no_disponible(exc: BaseException) -> bool:
+    """True si la base todavia no atiende: conexion rechazada o cortada, o SQL Server ya arriba pero sin poder abrir
+    la base (4060, mientras la recupera tras un apagon). Es lo normal justo al encender el servidor. El 4060 no entra
+    en `es_conexion_perdida` porque repetir la operacion al instante no lo resuelve."""
+    if es_conexion_perdida(exc):
+        return True
+    return isinstance(exc, (SqlAlchemyDBAPIError, PyodbcError)) and "(4060)" in str(exc)
+
+
+def resumen_error_bd(exc: BaseException) -> str:
+    """El error del driver en una sola linea, para el log cuando el traceback no aporta nada."""
+    texto = str(getattr(exc, "orig", None) or exc)
+    return " ".join(texto.split())[:400]
+
+
 def es_duplicado(exc: BaseException, indice: str) -> bool:
     """True si `exc` es el rechazo del indice unico `indice` (dos estaciones creando lo mismo a la vez pasan cualquier
     consulta previa: solo la base puede detener a la segunda)."""

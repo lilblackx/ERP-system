@@ -48,6 +48,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from sqlalchemy import event, text
 
 from app import config
+from app.services.db_utils import es_base_no_disponible, resumen_error_bd
 
 logger = logging.getLogger(__name__)
 
@@ -523,8 +524,11 @@ def _datos_actuales() -> dict | None:
             return _cache
         try:
             _cache = _almacen.leer()
-        except Exception:
-            logger.warning("No se pudo leer licencia_sistema", exc_info=True)
+        except Exception as exc:
+            if es_base_no_disponible(exc):
+                logger.warning("No se pudo leer licencia_sistema: %s", resumen_error_bd(exc))
+            else:
+                logger.warning("No se pudo leer licencia_sistema", exc_info=True)
             if _cache is None:
                 raise
         else:

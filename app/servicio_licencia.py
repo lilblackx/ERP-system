@@ -36,6 +36,7 @@ if not getattr(sys, "frozen", False) and str(RAIZ_PROYECTO) not in sys.path:
 
 from app import config  # noqa: E402
 from app.rutas import DIR_DATOS  # noqa: E402
+from app.services.db_utils import es_base_no_disponible, resumen_error_bd  # noqa: E402
 from app.services.licencia import (  # noqa: E402
     MODO_SERVIDOR,
     EstadoLicencia,
@@ -56,11 +57,55 @@ DESCRIPCION = (
 INTERVALO_SEG = max(60, int(os.getenv("LICENCIA_SERVICIO_INTERVALO_SEG", "600")))
 # Cada cuanto revisa la cola de correos (los codigos de desbloqueo viven 15 min).
 INTERVALO_CORREOS_SEG = max(5, int(os.getenv("CORREOS_SERVICIO_INTERVALO_SEG", "15")))
+# La base sin responder durante este tiempo ya no es un arranque: se registra el error completo, y despues cada hora.
+ESPERA_ERROR_BASE_SEG = 300
+REPETIR_ERROR_BASE_SEG = 3600
+
+_base_caida_desde: float | None = None
+_proximo_detalle_base = 0.0
+_licencia_aplazada = False  # la ultima validacion no se pudo hacer porque la base no respondia
+
+
+def _registrar_fallo(mensaje: str, exc: Exception) -> None:
+    """Registra el fallo de un ciclo. El servicio arranca con Windows, a menudo antes de que SQL Server pueda abrir
+    la base: eso se anota en una sola linea (antes eran varios tracebacks en cada encendido, y con la base caida uno
+    cada pocos segundos, que sacaban del log lo importante). Cualquier otro error va completo."""
+    global _base_caida_desde, _proximo_detalle_base
+    if not es_base_no_disponible(exc):
+        logger.error(mensaje, exc_info=exc)
+        return
+    ahora = time.monotonic()
+    if _base_caida_desde is None:
+        _base_caida_desde = ahora
+        _proximo_detalle_base = ahora + ESPERA_ERROR_BASE_SEG
+        logger.warning("La base de datos no responde todavia; se reintenta solo. %s", resumen_error_bd(exc))
+    elif ahora >= _proximo_detalle_base:
+        _proximo_detalle_base = ahora + REPETIR_ERROR_BASE_SEG
+        logger.error(
+            "La base de datos sigue sin responder desde hace %d minutos",
+            (ahora - _base_caida_desde) // 60,
+            exc_info=exc,
+        )
+
+
+def _base_respondio() -> None:
+    global _base_caida_desde
+    if _base_caida_desde is not None:
+        logger.info("La base de datos volvio a responder (%d s sin respuesta)", time.monotonic() - _base_caida_desde)
+        _base_caida_desde = None
+
+
+def reintentar_licencia_ya(correos: dict[str, int] | None) -> bool:
+    """True si la validacion quedo aplazada por la base y el ciclo de correos (que corre cada pocos segundos) acaba
+    de comprobar que ya responde: no se espera al siguiente intervalo de licencia."""
+    return _licencia_aplazada and correos is not None
 
 
 def ciclo() -> EstadoLicencia | None:
     """Una pasada: renueva el token y reporta estaciones. Nunca lanza (el servicio no debe
     caerse por un fallo de red o de base de datos; reintenta en el siguiente ciclo)."""
+    global _licencia_aplazada
+    _licencia_aplazada = False
     if not LicenciaService.habilitada():
         logger.info("Licenciamiento no habilitado (faltan LICENCIA_URL / LICENCIA_PUBLIC_KEY)")
         return None
@@ -72,8 +117,9 @@ def ciclo() -> EstadoLicencia | None:
     except LicenciaRedError as exc:
         logger.warning("Sin conexion con el servidor de licencias: %s", exc)
         return LicenciaService.estado_actual()
-    except Exception:
-        logger.exception("Fallo inesperado validando la licencia")
+    except Exception as exc:
+        _licencia_aplazada = es_base_no_disponible(exc)
+        _registrar_fallo("Fallo inesperado validando la licencia", exc)
         return None
     logger.info("Licencia: %s (%s)", estado.estado, estado.mensaje)
     return estado
@@ -98,12 +144,14 @@ def ciclo_correos() -> dict[str, int] | None:
         try:
             cifrado_servidor.asegurar_clave(session)
             SmtpConfigService.migrar_password(session)
-            return CorreoService.procesar_pendientes(session)
+            resultado = CorreoService.procesar_pendientes(session)
         finally:
             session.close()
-    except Exception:
-        logger.exception("Fallo inesperado despachando la cola de correos")
+    except Exception as exc:
+        _registrar_fallo("Fallo inesperado despachando la cola de correos", exc)
         return None
+    _base_respondio()
+    return resultado
 
 
 try:
@@ -148,7 +196,8 @@ if _HAY_PYWIN32:
                 if time.monotonic() >= proxima_licencia:
                     ciclo()
                     proxima_licencia = time.monotonic() + INTERVALO_SEG
-                ciclo_correos()
+                if reintentar_licencia_ya(ciclo_correos()):
+                    proxima_licencia = 0.0
                 if (
                     win32event.WaitForSingleObject(self._detener, INTERVALO_CORREOS_SEG * 1000)
                     == win32event.WAIT_OBJECT_0
