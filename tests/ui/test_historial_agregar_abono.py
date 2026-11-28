@@ -71,3 +71,16 @@ def test_sin_permiso_de_cobrar_no_aparece_el_boton(qtbot, db_session):
     ventana = _ventana(qtbot, db_session, caso, id_usuario=usuario.id_usuario)
 
     assert not ventana.btn_agregar_abono.isVisible()
+
+
+def test_la_deuda_del_abono_suma_todas_las_facturas_y_no_solo_las_primeras_veinte(qtbot, db_session):
+    """Sumaba la primera pagina del listado (20 cuentas, pagadas incluidas): con historia, la deuda salia mal."""
+    caso = Caso(db_session)
+    for _ in range(25):
+        caso.facturar(1)  # 25 facturas de $20
+
+    dlg = cxc.AbonoGeneralDialog(db_session, caso.cliente, caso.admin.id_usuario)
+    qtbot.addWidget(dlg)
+
+    assert dlg.deuda_total == Decimal("500.00")
+    assert dlg.monto_input.get_value() == Decimal("500.00")

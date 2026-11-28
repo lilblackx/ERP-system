@@ -587,6 +587,15 @@ class PagoCobroDialog(ConversionBolivaresMixin, QDialog):
         self.accept()
 
 
+# La deuda de un cliente se suma sobre TODAS sus cuentas: el listado pagina de a 20 e incluye las ya pagadas.
+TODAS_LAS_CUENTAS = 1_000_000
+
+
+def _deuda_abierta(cuentas) -> Decimal:
+    """Lo mismo que amortiza el abono general: cuentas pendientes o parciales."""
+    return sum((c.saldo_pendiente for c in cuentas if c.estado in ("pendiente", "parcial")), Decimal("0.00"))
+
+
 class AbonoGeneralDialog(ConversionBolivaresMixin, QDialog):
     """Diálogo para aplicar un abono general a un cliente usando el método FIFO."""
 
@@ -643,10 +652,14 @@ class AbonoGeneralDialog(ConversionBolivaresMixin, QDialog):
                 self.session,
                 id_cliente=self.cliente.id_cliente if self.cliente else None,
                 id_usuario=self.id_usuario,
+                por_pagina=TODAS_LAS_CUENTAS,
             )
-            deuda_total = sum(cuenta.saldo_pendiente for cuenta in resultado["items"])
+            deuda_total = _deuda_abierta(resultado["items"])
+            self.deuda_total: Decimal | None = deuda_total
         except Exception:
+            logger.warning("No se pudo calcular la deuda del cliente", exc_info=True)
             deuda_total = Decimal("0.00")
+            self.deuda_total = None
 
         lbl_deuda = QLabel(f"Deuda total: ${float(deuda_total):,.2f}")
         if self.tasa_bcv:
