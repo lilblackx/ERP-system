@@ -27,6 +27,7 @@ from app.db.models import (
 from app.services.auditoria import AuditoriaService
 from app.services.busqueda_sql import contiene, patron_contiene
 from app.services.correlativos import siguiente_numero
+from app.services.db_utils import aplicar_lock_timeout
 from app.services.paginacion import paginar
 from app.services.permisos import require_permiso
 
@@ -185,12 +186,22 @@ class NotaRecepcionService:
         if not motivo:
             raise ValueError("motivo es requerido para una devolucion")
 
-        nr = session.get(NotaRecepcion, id_nr)
+        aplicar_lock_timeout(session)
+        # WITH (UPDLOCK, ROWLOCK) sobre la recepcion: "ya devuelto" se suma y despues se inserta. Sin el lock, dos
+        # devoluciones simultaneas de la misma NR sumaban lo mismo, las dos pasaban la validacion y se devolvia el
+        # doble de lo rechazado. La segunda espera aca y, con READ_COMMITTED_SNAPSHOT, ya ve la de la primera.
+        nr = session.execute(
+            select(NotaRecepcion)
+            .where(NotaRecepcion.id_nr == id_nr)
+            .with_hint(NotaRecepcion, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
+        ).scalar_one_or_none()
         if nr is None:
             raise ValueError("Nota de recepcion no encontrada")
 
         lineas_validadas = []
         cantidad_total = Decimal("0")
+        # Lo que ya pide esta misma nota por producto: dos lineas del mismo producto cuentan juntas.
+        en_esta_nota: dict[int, Decimal] = {}
         for item in items:
             id_producto = item["id_producto"]
             cantidad_devuelta = Decimal(str(item["cantidad_devuelta"]))
@@ -220,13 +231,15 @@ class NotaRecepcionService:
                 )
                 .scalar()
             )
-            disponible_para_devolver = detalle_nr.cantidad_rechazada - Decimal(str(ya_devuelto))
+            pedido_antes = en_esta_nota.get(id_producto, Decimal("0"))
+            disponible_para_devolver = detalle_nr.cantidad_rechazada - Decimal(str(ya_devuelto)) - pedido_antes
             if cantidad_devuelta > disponible_para_devolver:
                 raise ValueError(
                     f"Solo hay {disponible_para_devolver} unidades rechazadas del producto {id_producto} "
                     f"disponibles para devolver en la NR {nr.numero_nr}"
                 )
 
+            en_esta_nota[id_producto] = pedido_antes + cantidad_devuelta
             lineas_validadas.append((detalle_nr, cantidad_devuelta))
             cantidad_total += cantidad_devuelta
 
