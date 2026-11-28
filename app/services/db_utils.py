@@ -110,6 +110,12 @@ def es_conexion_perdida(exc: BaseException) -> bool:
     return False
 
 
+def es_duplicado(exc: BaseException, indice: str) -> bool:
+    """True si `exc` es el rechazo del indice unico `indice` (dos estaciones creando lo mismo a la vez pasan cualquier
+    consulta previa: solo la base puede detener a la segunda)."""
+    return isinstance(exc, (SqlAlchemyDBAPIError, PyodbcError)) and indice.lower() in str(exc).lower()
+
+
 def mensaje_de_error_bd(exc: BaseException) -> str | None:
     """Mensaje para el usuario si `exc` es un error de la base de datos (conexion perdida, bloqueo, deadlock u otro);
     None si no lo es. Nunca incluye el SQL ni el texto del driver: eso queda en el log."""

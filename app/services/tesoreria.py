@@ -21,6 +21,7 @@ from app.services.db_utils import (
     _es_deadlock,
     _es_lock_timeout,
     aplicar_lock_timeout,
+    es_duplicado,
     traducir_error_trigger,
 )
 from app.services.moneda_cuentas import MONEDA_BS, moneda_para_metodo, nombre_moneda
@@ -249,6 +250,10 @@ class BancoService:
             session.rollback()
             if _es_deadlock(e):
                 raise
+            if es_duplicado(e, "UQ_cuentas_bancarias_numero_cuenta"):
+                raise ValueError(
+                    f"Ya existe una cuenta bancaria con numero_cuenta='{datos.get('numero_cuenta')}'"
+                ) from e
             if _es_lock_timeout(e):
                 raise ValueError("La operación tardó demasiado esperando acceso a la cuenta. Intente de nuevo.") from e
             raise ValueError(traducir_error_trigger(e)) from e
@@ -496,6 +501,8 @@ class CajaService:
             session.rollback()
             if _es_deadlock(e):
                 raise
+            if es_duplicado(e, "UQ_cajas_nombre_caja"):
+                raise ValueError(f"Ya existe una caja llamada '{nombre_caja}'") from e
             if _es_lock_timeout(e):
                 raise ValueError("La operación tardó demasiado esperando acceso a la cuenta. Intente de nuevo.") from e
             raise ValueError(traducir_error_trigger(e)) from e

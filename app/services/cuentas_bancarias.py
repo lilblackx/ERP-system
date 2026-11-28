@@ -1,11 +1,13 @@
 import datetime
 
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.models import BancoMovimiento, CuentaBancaria, PagoCobro, PagoCobroBCV, PagoComision, PagoProveedor
 from app.services.auditoria import AuditoriaService
 from app.services.busqueda_sql import contiene, patron_contiene
+from app.services.db_utils import es_duplicado
 from app.services.moneda_cuentas import MONEDAS_CUENTA
 from app.services.paginacion import paginar
 from app.services.permisos import require_permiso
@@ -76,6 +78,16 @@ class CuentaBancariaService:
             raise ValueError(f"moneda debe ser una de {MONEDAS_CUENTA}")
 
     @staticmethod
+    def _confirmar(session: Session, numero_cuenta: str | None) -> None:
+        try:
+            session.commit()
+        except IntegrityError as e:
+            session.rollback()
+            if es_duplicado(e, "UQ_cuentas_bancarias_numero_cuenta"):
+                raise ValueError(f"Ya existe una cuenta bancaria con numero_cuenta='{numero_cuenta}'") from e
+            raise
+
+    @staticmethod
     def crear(session: Session, **datos) -> CuentaBancaria:
         require_permiso(session, datos.get("creado_por"), "bancos", "crear")
         CuentaBancariaService._validar_requeridos(datos)
@@ -85,7 +97,7 @@ class CuentaBancariaService:
             datos["fecha_creacion"] = datetime.datetime.now()
         cuenta = CuentaBancaria(**datos)
         session.add(cuenta)
-        session.commit()
+        CuentaBancariaService._confirmar(session, datos.get("numero_cuenta"))
         session.refresh(cuenta)
 
         AuditoriaService.registrar_evento(
@@ -196,7 +208,7 @@ class CuentaBancariaService:
         for campo, valor in datos.items():
             setattr(cuenta, campo, valor)
         CuentaBancariaService._reclasificar_saldo_local(cuenta, moneda_anterior)
-        session.commit()
+        CuentaBancariaService._confirmar(session, nuevo_numero)
         session.refresh(cuenta)
 
         AuditoriaService.registrar_evento(
