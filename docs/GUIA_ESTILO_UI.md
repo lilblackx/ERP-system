@@ -381,6 +381,14 @@ Todo diálogo modal (`QDialog`) nuevo sigue esta estructura, sin excepciones:
 5. **`showEvent` con repintado diferido** (ver 8.1) si el diálogo tiene tarjetas con
    sombra (casi todos).
 
+### 7.1 Confirmaciones — componente global
+
+No se escriben diálogos de confirmación nuevos: **toda** confirmación usa `app/ui/confirmacion.py`
+(`confirmar_operacion(parent, Resumen(...))`). Trae el encabezado, la tabla, el monto o el cambio de saldo, los datos,
+las consecuencias, la advertencia fija, la barra de desplazamiento de la app y «Cancelar» como botón por defecto.
+`MessageBox` es solo para avisos (`information`/`warning`/`critical`). Lo exige
+`tests/ui/test_confirmacion_unica.py`.
+
 ## 8. Gotchas conocidos (código real, no teoría)
 
 ### 8.1 Artefacto de primer pintado (Windows/DWM)

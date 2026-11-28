@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (  # type: ignore
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -31,6 +30,7 @@ from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.auto_refresco import AutoRefresco
 from app.ui.carga_asincrona import CargaAsincronaMixin, sesion_para_dialogo
 from app.ui.conciliacion_bancos_dialog import ConciliacionBancosDialog
+from app.ui.confirmacion import Resumen, confirmar_operacion, resumen_cambio_de_estado
 from app.ui.cuenta_bancaria_form_dialog import CuentaBancariaFormDialog
 from app.ui.message_box import MessageBox
 from app.ui.movimientos_cuenta_dialog import MovimientosCuentaDialog
@@ -651,15 +651,24 @@ class CuentasBancariasPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion,
         por_metodo = ", ".join(
             f"{cantidad} por {etiquetas.get(metodo, metodo)}" for metodo, cantidad in resumen["por_metodo"].items()
         )
-        detalle = f"\nPagos registrados: {por_metodo}." if por_metodo else ""
-        texto = (
-            f"La cuenta ...{(cuenta.numero_cuenta or '')[-4:]} tiene {resumen['movimientos']} movimiento(s) "
-            f"y hoy es en {nombre_moneda(cuenta.moneda)}.{detalle}\n\n"
-            f"Pasarla a {nombre_moneda(moneda_nueva)} no modifica el historial, pero desde ahora solo recibirá "
-            "pagos en esa moneda (por ejemplo, Zelle y Binance solo a cuentas en dólares).\n\n"
-            "El cambio queda registrado en la auditoría. ¿Confirmar?"
+        return confirmar_operacion(
+            self,
+            Resumen(
+                "Cambiar la moneda de la cuenta",
+                "Cambiar moneda",
+                subtitulo=f"Cuenta ...{(cuenta.numero_cuenta or '')[-4:]}",
+                icono="fa5s.exchange-alt",
+                mensaje=f"Pasarla a {nombre_moneda(moneda_nueva)} no modifica el historial, pero desde ahora solo "
+                "recibirá pagos en esa moneda (por ejemplo, Zelle y Binance solo a cuentas en dólares).",
+                datos=[
+                    ("Moneda actual", nombre_moneda(cuenta.moneda)),
+                    ("Moneda nueva", nombre_moneda(moneda_nueva)),
+                    ("Movimientos", resumen["movimientos"]),
+                    ("Pagos registrados", por_metodo),
+                ],
+                aviso="El cambio queda registrado en la auditoría.",
+            ),
         )
-        return MessageBox.question(self, "Cambiar la moneda de la cuenta", texto) == QMessageBox.StandardButton.Yes
 
     def _on_cambiar_estado(self):
         """Cambia el estado de la cuenta seleccionada."""
@@ -686,12 +695,9 @@ class CuentasBancariasPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion,
                 return
 
             nuevo_estado = "INACTIVO" if cuenta.estado_cuenta == "ACTIVO" else "ACTIVO"
-            respuesta = MessageBox.question(
-                self,
-                "Confirmar",
-                f"¿Cambiar el estado de la cuenta '{cuenta.numero_cuenta}' a {nuevo_estado}?",
-            )
-            if respuesta != QMessageBox.StandardButton.Yes:
+            if not confirmar_operacion(
+                self, resumen_cambio_de_estado("cuenta bancaria", cuenta.numero_cuenta, nuevo_estado)
+            ):
                 return
 
             CuentaBancariaService.cambiar_estado(

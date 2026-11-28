@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSizePolicy,
     QSpacerItem,
@@ -33,6 +32,7 @@ from app.services.permisos import PermisoDenegadoError
 from app.services.tesoreria import BancoService
 from app.ui.banco_form_dialog import BancoFormDialog
 from app.ui.carga_asincrona import CargaAsincronaMixin
+from app.ui.confirmacion import confirmar_operacion, resumen_cambio_de_estado
 from app.ui.message_box import MessageBox
 from app.ui.paginacion import ControlPaginacion, MixinPaginacion
 from app.ui.permisos_ui import MixinPermisos
@@ -439,12 +439,7 @@ class BancosPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWidget):
             if banco is None:
                 return
             nuevo_estado = "INACTIVO" if banco.estado_banco == "ACTIVO" else "ACTIVO"
-            respuesta = MessageBox.question(
-                self,
-                "Confirmar",
-                f"¿Cambiar el estado del banco '{banco.nombre_banco}' a {nuevo_estado}?",
-            )
-            if respuesta != QMessageBox.StandardButton.Yes:
+            if not confirmar_operacion(self, resumen_cambio_de_estado("banco", banco.nombre_banco, nuevo_estado)):
                 return
 
             BancoService.cambiar_estado_banco(session, banco_id, nuevo_estado, id_usuario=self.usuario.id_usuario)

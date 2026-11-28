@@ -334,7 +334,7 @@ def test_message_box_information_de_exito_muestra_aviso_y_no_bloquea(qtbot, monk
 
 def test_message_box_information_que_pide_lectura_sigue_siendo_modal(qtbot, monkeypatch):
     abiertos = []
-    monkeypatch.setattr(QDialog, "exec", lambda self: abiertos.append(self.windowTitle()) or 0)
+    monkeypatch.setattr(message_box.MessageBox, "exec", lambda self: abiertos.append(self.windowTitle()) or 0)
     monkeypatch.setattr(toast.Toast, "mostrar", staticmethod(lambda *a, **k: pytest.fail("no es un aviso")))
     padre = QWidget()
     qtbot.addWidget(padre)

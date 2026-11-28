@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -44,6 +43,7 @@ from app.services.usuarios import UsuarioService
 from app.services.vendedores import VendedorService
 from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.carga_asincrona import CargaAsincronaMixin
+from app.ui.confirmacion import Resumen, confirmar_operacion, monto_usd
 from app.ui.factura_detalle_dialog import FacturaDetalleDialog, tarea_cargar_factura
 from app.ui.message_box import MessageBox
 from app.ui.pago_linea_dialog import METODOS_PAGO, METODOS_QUE_REQUIEREN_CAJA
@@ -357,13 +357,23 @@ class PagarComisionesDialog(QDialog):
             return
         tipo_origen, id_origen = origen
 
-        respuesta = MessageBox.question(
+        if not confirmar_operacion(
             self,
-            "Confirmar pago",
-            f"¿Confirma el pago de ${float(self.monto_pendiente):,.2f} a {self.nombre_vendedor}?\n"
-            "Esta acción no se puede deshacer.",
-        )
-        if respuesta != QMessageBox.StandardButton.Yes:
+            Resumen(
+                "Confirmar pago de comisiones",
+                "Registrar pago",
+                subtitulo=self.nombre_vendedor,
+                icono="fa5s.money-bill-wave",
+                monto=("Total a pagar", monto_usd(self.monto_pendiente)),
+                datos=[
+                    ("Comisiones incluidas", len(self.ids_comision) if self.ids_comision else None),
+                    ("Método", self.metodo_combo.currentText()),
+                    ("Sale de", self.origen_combo.currentText()),
+                    ("Referencia", self.referencia_input.text().strip()),
+                ],
+                aviso="Una vez registrado, el pago no se puede anular desde el sistema.",
+            ),
+        ):
             return
 
         ocupar_boton(self.btn_pagar)

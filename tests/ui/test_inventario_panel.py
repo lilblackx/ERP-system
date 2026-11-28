@@ -13,6 +13,7 @@ from sqlalchemy.orm import sessionmaker
 import app.ui.inventario_panel as inv
 from app.db.models import Permiso, RolPermiso
 from app.services.permisos import PermisoDenegadoError
+from app.ui import confirmacion
 from tests.factories import (
     asignar_permiso,
     crear_permiso,
@@ -150,7 +151,7 @@ def test_cambiar_estado_sin_permiso_avisa_y_no_pide_confirmacion(qtbot, db_sessi
     usuario = crear_usuario(db_session, id_rol=_rol_con_permisos(db_session, "editar").id_rol)
     panel = _panel(qtbot, db_session, usuario)
     panel._fila_seleccionada_id = lambda: 1
-    monkeypatch.setattr(inv.MessageBox, "question", lambda *a, **k: pytest.fail("no debe pedir confirmacion"))
+    monkeypatch.setattr(confirmacion, "_preguntar", lambda *a: pytest.fail("no debe pedir confirmacion"))
 
     panel.cambiar_estado_producto_seleccionado()
 

@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSizePolicy,
     QSpacerItem,
@@ -37,6 +36,7 @@ from app.services.permisos import PermisoDenegadoError
 from app.services.proveedores import ProveedorService
 from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.carga_asincrona import CargaAsincronaMixin
+from app.ui.confirmacion import confirmar_operacion, resumen_cambio_de_estado
 from app.ui.message_box import MessageBox
 from app.ui.paginacion import ControlPaginacion, MixinPaginacion
 from app.ui.permisos_ui import MixinPermisos
@@ -525,12 +525,9 @@ class ProveedoresPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWid
             estado_actual = proveedor.estado_proveedor or "ACTIVO"
             nuevo_estado = "INACTIVO" if estado_actual == "ACTIVO" else "ACTIVO"
 
-            respuesta = MessageBox.question(
-                self,
-                "Confirmar",
-                f"¿Cambiar el estado del proveedor '{proveedor.nombre_razon_social}' a {nuevo_estado}?",
-            )
-            if respuesta != QMessageBox.StandardButton.Yes:
+            if not confirmar_operacion(
+                self, resumen_cambio_de_estado("proveedor", proveedor.nombre_razon_social, nuevo_estado)
+            ):
                 return
 
             ProveedorService.cambiar_estado(session, id_proveedor, nuevo_estado, id_usuario=self.usuario.id_usuario)

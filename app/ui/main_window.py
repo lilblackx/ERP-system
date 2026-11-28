@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
-    QMessageBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -51,6 +50,7 @@ from app.ui.comisiones_panel import ComisionesPanel
 from app.ui.compras import ComprasView
 from app.ui.config_licencia_panel import color_estado
 from app.ui.configuracion_panel import ConfiguracionPanel
+from app.ui.confirmacion import Resumen, confirmar_operacion
 from app.ui.cuentas_bancarias_panel import CuentasBancariasPanel
 from app.ui.cuentas_por_cobrar_bcv_panel import CuentasPorCobrarBCVPanel
 from app.ui.cuentas_por_cobrar_panel import CuentasPorCobrarPanel
@@ -588,8 +588,10 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def _confirmar_cerrar_sesion(self) -> None:
-        respuesta = MessageBox.question(self, "Cerrar sesión", "¿Cerrar la sesión actual?")
-        if respuesta == QMessageBox.StandardButton.Yes:
+        if confirmar_operacion(
+            self,
+            Resumen("Cerrar sesión", "Cerrar sesión", icono="fa5s.sign-out-alt", mensaje="¿Cerrar la sesión actual?"),
+        ):
             # Cerrar esta ventana hace que app.exec() retorne en app/main.py (es la unica
             # ventana top-level abierta) -- el bucle de main() vuelve a mostrar LoginWindow,
             # mismo mecanismo que ya dispara el boton "X" de la ventana.

@@ -8,6 +8,7 @@ import pytest
 import app.ui.conciliacion_bancos_dialog as cb
 from app.db.models import BancoMovimiento
 from app.services.banco_movimientos import BancoMovimientoService
+from app.ui import confirmacion
 from tests.factories import crear_cuenta_bancaria, crear_usuario_admin
 
 
@@ -394,3 +395,17 @@ def test_el_movimiento_manual_arranca_con_la_tasa_del_resumen(qtbot, db_session,
     dlg._on_agregar_entrada()
 
     assert capturado["tasa"] == 47.0
+
+
+def test_cancelar_los_movimientos_manuales_no_los_guarda(qtbot, db_session, escenario, avisos, monkeypatch):
+    admin, usd, _ves = escenario
+    dlg = _dialogo(qtbot, db_session, admin, usd)
+    mostrado = []
+    monkeypatch.setattr(confirmacion, "_preguntar", lambda parent, resumen: bool(mostrado.append(resumen)))
+
+    _guardar_manual(dlg, monto=15.0, monto_bs=0.0, tasa=0.0)
+
+    assert db_session.query(BancoMovimiento).filter_by(referencia_movimiento="M-1").count() == 0
+    assert ("Movimientos", 1) in mostrado[0].datos
+    assert mostrado[0].tabla.filas == [("M-1", "Abono", "$15.00")]
+    assert len(dlg._movimientos_manuales) == 1  # no se pierde lo escrito

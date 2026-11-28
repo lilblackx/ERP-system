@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSizePolicy,
     QTableWidget,
@@ -53,6 +52,7 @@ from app.ui.autorizacion_dialog import AutorizacionDialog
 from app.ui.calendario import preparar_campo_fecha
 from app.ui.carga_asincrona import CargaAsincronaMixin
 from app.ui.cliente_form_dialog import ClienteFormDialog
+from app.ui.confirmacion import Resumen, confirmar_operacion
 from app.ui.message_box import MessageBox
 from app.ui.numeric_inputs import NumericFieldType, NumericLineEdit, formatear_monto
 from app.ui.pago_linea_dialog import METODOS_PAGO, MONEDAS, PagoLineaDialog
@@ -2409,8 +2409,17 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
             and self.factura_emitida is None
             and self.items
         ):
-            respuesta = MessageBox.question(self, "Pedido en curso", "¿Desea mantener el pedido?")
-            if respuesta == QMessageBox.StandardButton.Yes:
+            if confirmar_operacion(
+                self,
+                Resumen(
+                    "Pedido en curso",
+                    "Mantener pedido",
+                    icono="fa5s.shopping-cart",
+                    mensaje="¿Desea mantener el pedido?",
+                    cancelar="Descartar",
+                    enter_confirma=True,  # lo seguro es conservar lo que ya se cargo
+                ),
+            ):
                 FacturaFormDialog._pedido_guardado = (self.id_usuario, [dict(it) for it in self.items])
             else:
                 FacturaFormDialog._pedido_guardado = None

@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSizePolicy,
     QSpacerItem,
@@ -42,6 +41,7 @@ from app.services.permisos import PermisoDenegadoError
 from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.auto_refresco import AutoRefresco
 from app.ui.carga_asincrona import CargaAsincronaMixin, sesion_para_dialogo
+from app.ui.confirmacion import confirmar_operacion, resumen_cambio_de_estado
 from app.ui.message_box import MessageBox
 from app.ui.paginacion import ControlPaginacion, MixinPaginacion
 from app.ui.permisos_ui import MixinPermisos
@@ -836,12 +836,9 @@ class InventarioPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWidg
             estado_actual = producto.estado_producto or "ACTIVO"
             nuevo_estado = "INACTIVO" if estado_actual == "ACTIVO" else "ACTIVO"
 
-            respuesta = MessageBox.question(
-                self,
-                "Confirmar",
-                f"¿Cambiar el estado del producto '{producto.nombre_producto}' a {nuevo_estado}?",
-            )
-            if respuesta != QMessageBox.StandardButton.Yes:
+            if not confirmar_operacion(
+                self, resumen_cambio_de_estado("producto", producto.nombre_producto, nuevo_estado)
+            ):
                 return
 
             ProductoService.cambiar_estado(session, id_producto, nuevo_estado, id_usuario=self.usuario.id_usuario)

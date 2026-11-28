@@ -1,15 +1,10 @@
-"""Reemplazo con estilo propio de los QMessageBox nativos de Qt/Windows (botones en
-inglés, esquinas cuadradas, sin relación visual con el resto del ERP). `MessageBox`
-expone los mismos 4 metodos estaticos que `QMessageBox` (`question`/`information`/
-`warning`/`critical`) con la misma firma `(parent, titulo, texto)` y, en el caso de
-`question`, el mismo tipo de retorno (`QMessageBox.StandardButton.Yes`/`.No`) -- para que
-migrar un call site sea un cambio mecanico de `QMessageBox.` a `MessageBox.` (mas el
-import) sin tocar la logica que ya compara el resultado, en vez de reescribir cada sitio
-a mano. Auditoria de 2026-09-02: 473 call sites en 43 archivos, todos con esta misma
-forma de 3 argumentos (o, en 2 casos, 5 argumentos con los mismos botones Si/No que ya
-son el default aca) -- ver docs/GUIA_ESTILO_UI.md antes de tocar este archivo, todo el
-QSS/iconografia de abajo sigue esas convenciones (paleta de app/ui/styles.py, patron de
-dialogo de la seccion 7, botones de la seccion 3).
+"""Avisos de la app (informacion, advertencia y error), con estilo propio en lugar de los QMessageBox nativos de
+Qt/Windows (botones en ingles, esquinas cuadradas, sin relacion visual con el resto del ERP). `MessageBox` expone
+`information`, `warning` y `critical` con la misma firma `(parent, titulo, texto)` que `QMessageBox`.
+
+Las CONFIRMACIONES no van aqui: todas usan app/ui/confirmacion.py. Ver docs/GUIA_ESTILO_UI.md antes de tocar este
+archivo: el QSS y los iconos siguen sus convenciones (paleta de app/ui/styles.py, patron de dialogo de la seccion 7
+y botones de la seccion 3).
 
 Un solo caso en toda la app (`app/ui/auditoria_panel.py`) instancia `QMessageBox`
 directo en vez de usar los estaticos, para forzar `textFormat=PlainText` en un detalle
@@ -25,7 +20,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -83,7 +77,6 @@ def depurar_mensaje_error(texto: str) -> str:
 # COLOR_INFO (reservado para "ni exito ni error", sin un caso de uso real en los 473
 # call sites auditados).
 _CONFIGURACION = {
-    "question": {"icono": "fa5s.question-circle", "color": COLOR_PRIMARY},
     "information": {"icono": "fa5s.check-circle", "color": COLOR_SUCCESS},
     "warning": {"icono": "fa5s.exclamation-triangle", "color": COLOR_WARNING},
     "critical": {"icono": "fa5s.times-circle", "color": COLOR_DANGER},
@@ -135,14 +128,13 @@ QPushButton#BtnSecondary:hover {{
 
 
 class MessageBox(QDialog):
-    """Dialogo de mensaje/confirmacion con la identidad visual del ERP -- ver el
+    """Dialogo de aviso con la identidad visual del ERP -- ver el
     docstring del modulo para la API de migracion. No instanciar directo salvo caso de
-    uso nuevo que no encaje en los 4 estaticos; usar `MessageBox.question/information/
-    warning/critical(parent, titulo, texto)`."""
+    uso nuevo que no encaje en los 4 estaticos; usar `MessageBox.information/warning/critical
+    (parent, titulo, texto)`."""
 
-    def __init__(self, parent, titulo: str, texto: str, tipo: str, confirmacion: bool = False):
+    def __init__(self, parent, titulo: str, texto: str, tipo: str):
         super().__init__(parent)
-        self._aceptado = False
         config = _CONFIGURACION[tipo]
         if tipo in ("warning", "critical"):
             texto = depurar_mensaje_error(texto)
@@ -189,32 +181,14 @@ class MessageBox(QDialog):
         footer.setSpacing(10)
         footer.addStretch()
 
-        if confirmacion:
-            btn_cancelar = QPushButton("Cancelar")
-            btn_cancelar.setObjectName("BtnSecondary")
-            btn_cancelar.setFixedHeight(34)
-            btn_cancelar.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_cancelar.setAutoDefault(False)
-            btn_cancelar.clicked.connect(self.reject)
-            footer.addWidget(btn_cancelar)
-
-            btn_confirmar = QPushButton("Confirmar")
-            btn_confirmar.setObjectName("BtnPrimary")
-            btn_confirmar.setFixedHeight(34)
-            btn_confirmar.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_confirmar.setAutoDefault(False)
-            btn_confirmar.setDefault(True)
-            btn_confirmar.clicked.connect(self.accept)
-            footer.addWidget(btn_confirmar)
-        else:
-            btn_aceptar = QPushButton("Aceptar")
-            btn_aceptar.setObjectName("BtnPrimary")
-            btn_aceptar.setFixedHeight(34)
-            btn_aceptar.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_aceptar.setAutoDefault(False)
-            btn_aceptar.setDefault(True)
-            btn_aceptar.clicked.connect(self.accept)
-            footer.addWidget(btn_aceptar)
+        btn_aceptar = QPushButton("Aceptar")
+        btn_aceptar.setObjectName("BtnPrimary")
+        btn_aceptar.setFixedHeight(34)
+        btn_aceptar.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_aceptar.setAutoDefault(False)
+        btn_aceptar.setDefault(True)
+        btn_aceptar.clicked.connect(self.accept)
+        footer.addWidget(btn_aceptar)
 
         root.addLayout(footer)
 
@@ -224,17 +198,7 @@ class MessageBox(QDialog):
         super().showEvent(event)
         QTimer.singleShot(0, self.update)
 
-    def accept(self) -> None:  # noqa: N802 (override de Qt)
-        self._aceptado = True
-        super().accept()
-
     # ── API de migracion (misma firma y valor de retorno que QMessageBox) ──────────
-
-    @staticmethod
-    def question(parent, titulo: str, texto: str) -> QMessageBox.StandardButton:
-        dialogo = MessageBox(parent, titulo, texto, tipo="question", confirmacion=True)
-        dialogo.exec()
-        return QMessageBox.StandardButton.Yes if dialogo._aceptado else QMessageBox.StandardButton.No
 
     @staticmethod
     def information(parent, titulo: str, texto: str) -> None:

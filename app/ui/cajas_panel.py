@@ -40,6 +40,7 @@ from app.services.permisos import PermisoDenegadoError
 from app.services.tesoreria import CajaService
 from app.ui.caja_cierre_dialog import CajaCierreDialog
 from app.ui.carga_asincrona import CargaAsincronaMixin
+from app.ui.confirmacion import Resumen, confirmar_operacion, monto_usd
 from app.ui.message_box import MessageBox
 from app.ui.numeric_inputs import NumericFieldType, NumericLineEdit
 from app.ui.paginacion import ControlPaginacion
@@ -757,6 +758,21 @@ class CajasPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             if not dialogo.exec():
                 return
             datos = dialogo.get_data()
+
+            es_salida = datos["tipo"] == "salida"
+            if not confirmar_operacion(
+                self,
+                Resumen(
+                    "Confirmar movimiento de caja",
+                    "Registrar movimiento",
+                    subtitulo=caja.nombre_caja,
+                    icono="fa5s.cash-register",
+                    monto=("Sale de la caja" if es_salida else "Entra a la caja", monto_usd(datos["monto"])),
+                    datos=[("Tipo", dialogo.tipo_combo.currentText()), ("Descripción", datos["descripcion"])],
+                    aviso="Una vez registrado, el movimiento no se puede anular desde el sistema.",
+                ),
+            ):
+                return
 
             CajaService.registrar_movimiento_manual(
                 session,

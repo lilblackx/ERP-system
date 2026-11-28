@@ -48,6 +48,7 @@ from app.services.tesoreria import BancoService, CajaService
 from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.carga_asincrona import CargaAsincronaMixin, sesion_para_dialogo
 from app.ui.compra_detalle_dialog import CompraDetalleDialog
+from app.ui.confirmacion import CambioDeSaldo, Resumen, confirmar_operacion
 from app.ui.exportacion_completa import POR_PAGINA_EXPORTACION, ExportacionCompletaMixin
 from app.ui.message_box import MessageBox
 from app.ui.notas_credito_proveedor_dialog import NotasCreditoProveedorDialog
@@ -504,6 +505,29 @@ class PagoProveedorDialog(QDialog):
                 datos_tasa = self.tasa_combo.currentData()
                 if datos_tasa:
                     id_tasa, _ = datos_tasa
+
+            compra = self.cuenta.compra
+            compra = self.cuenta.compra
+            proveedor = compra.proveedor.nombre_razon_social if compra and compra.proveedor else None
+            monto = self.monto_input.get_value() or 0
+            if not confirmar_operacion(
+                self,
+                Resumen(
+                    "Confirmar pago a proveedor",
+                    "Registrar pago",
+                    subtitulo=" · ".join(filter(None, [proveedor, compra.numero_compra if compra else None])),
+                    icono="fa5s.money-bill-wave",
+                    saldo=CambioDeSaldo("Deuda de la compra", self.cuenta.saldo_pendiente, "Este pago", monto),
+                    datos=[
+                        ("Método", self.metodo_combo.currentText()),
+                        ("Sale de", self.origen_combo.currentText()),
+                        ("Monto en bolívares", f"{monto_bolivares:,.2f}" if monto_bolivares else None),
+                        ("Referencia", self.referencia_input.text().strip()),
+                    ],
+                    aviso="Una vez registrado, el pago no se puede anular desde el sistema.",
+                ),
+            ):
+                return
 
             self.pago_creado = reintentar_en_deadlock(
                 lambda: PagoService.registrar_pago_proveedor(

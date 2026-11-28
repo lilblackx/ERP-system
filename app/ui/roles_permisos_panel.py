@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -32,6 +31,7 @@ from PySide6.QtWidgets import (
 from app.db.models import Usuario
 from app.services.permisos import PermisoDenegadoError, PermisoService, RolService
 from app.ui.carga_asincrona import CargaAsincronaMixin
+from app.ui.confirmacion import Resumen, confirmar_operacion
 from app.ui.message_box import MessageBox
 from app.ui.permisos_ui import MixinPermisos
 from app.ui.styles import (
@@ -308,8 +308,18 @@ class RolesPermisosPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
         id_rol = item.data(Qt.ItemDataRole.UserRole)
         nombre = item.text()
 
-        respuesta = MessageBox.question(self, "Confirmar", f"¿Eliminar el rol '{nombre}'? No se puede deshacer.")
-        if respuesta != QMessageBox.StandardButton.Yes:
+        if not confirmar_operacion(
+            self,
+            Resumen(
+                "Eliminar rol",
+                "Eliminar rol",
+                subtitulo=f"Rol {nombre}",
+                icono="fa5s.trash-alt",
+                mensaje=f"¿Eliminar el rol '{nombre}'?",
+                aviso="No se puede deshacer.",
+                peligro=True,
+            ),
+        ):
             return
 
         session = self.session_factory()
@@ -393,11 +403,28 @@ class RolesPermisosPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
                 chk.setEnabled(not es_admin)
                 chk.setToolTip(permiso["descripcion"] or "")
                 chk.setStyleSheet("font-size: 12px; border: none;")
+                chk.setProperty("asignado_al_cargar", bool(permiso["asignado"]))
                 self._checkboxes[permiso["id_permiso"]] = chk
                 checks_layout.addWidget(chk)
 
             bloque_layout.addWidget(checks_widget)
             self._matriz_layout.insertWidget(self._matriz_layout.count() - 1, bloque)
+
+    def _confirmar_cambio_de_permisos(self) -> bool:
+        casillas = list(self._checkboxes.values())
+        agregados = sum(1 for c in casillas if c.isChecked() and not c.property("asignado_al_cargar"))
+        quitados = sum(1 for c in casillas if not c.isChecked() and c.property("asignado_al_cargar"))
+        return confirmar_operacion(
+            self,
+            Resumen(
+                "Confirmar cambio de permisos",
+                "Guardar permisos",
+                subtitulo=f"Rol {self.lbl_titulo_matriz.text().removeprefix('Permisos de ')}",
+                icono="fa5s.user-shield",
+                datos=[("Permisos que se activan", agregados), ("Permisos que se quitan", quitados)],
+                aviso="El cambio afecta a todos los usuarios con este rol.",
+            ),
+        )
 
     def guardar_matriz(self) -> None:
         if not self._exigir_permiso("editar", "No tienes permiso para modificar los permisos de un rol."):
@@ -405,6 +432,9 @@ class RolesPermisosPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
         if self._rol_seleccionado_id is None:
             return
         ids_marcados = [id_permiso for id_permiso, chk in self._checkboxes.items() if chk.isChecked()]
+
+        if not self._confirmar_cambio_de_permisos():
+            return
 
         session = self.session_factory()
         try:

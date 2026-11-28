@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSizePolicy,
     QSpacerItem,
@@ -39,6 +38,7 @@ from app.services.exportacion import exportar_excel, exportar_pdf
 from app.services.permisos import PermisoDenegadoError
 from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.cliente_form_dialog import ClienteFormDialog
+from app.ui.confirmacion import confirmar_operacion, resumen_cambio_de_estado
 from app.ui.filtros_catalogo import (
     llenar_combo_vendedores,
     tarea_categorias_cliente_para_filtro,
@@ -680,12 +680,9 @@ class ClientesPanel(MixinPermisos, MixinPaginacion, QWidget):
             estado_actual = cliente.estado_cliente or "ACTIVO"
             nuevo_estado = "INACTIVO" if estado_actual == "ACTIVO" else "ACTIVO"
 
-            respuesta = MessageBox.question(
-                self,
-                "Confirmar",
-                f"¿Cambiar el estado del cliente '{cliente.nombre_razon_social}' a {nuevo_estado}?",
-            )
-            if respuesta != QMessageBox.StandardButton.Yes:
+            if not confirmar_operacion(
+                self, resumen_cambio_de_estado("cliente", cliente.nombre_razon_social, nuevo_estado)
+            ):
                 return
 
             cambiar_estado_cliente(session, id_cliente, nuevo_estado, id_usuario=self.usuario.id_usuario)

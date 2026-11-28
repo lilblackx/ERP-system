@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from app.db.models import NotaCreditoCliente
 from app.services.notas_credito import NotaCreditoService
 from app.services.permisos import PermisoDenegadoError
+from app.ui.confirmacion import CambioDeSaldo, Resumen, confirmar_operacion, monto_usd
 from app.ui.message_box import MessageBox
 from app.ui.numeric_inputs import NumericFieldType, NumericLineEdit
 from app.ui.pantalla import ajustar_tamano, hacer_desplazable
@@ -270,6 +271,26 @@ class AplicarNotaCreditoDialog(QDialog):
         if id_nota is None or origen_factura is None:
             return
         id_factura_destino, _ = origen_factura
+
+        nota = next(n for n in self.notas_disponibles if n.id_nota_credito == id_nota)
+        factura = next(f for f in self.facturas_pendientes if f["id_factura"] == id_factura_destino)
+        monto = self.monto_input.get_value() or 0
+        if not confirmar_operacion(
+            self,
+            Resumen(
+                "Confirmar aplicación de nota de crédito",
+                "Aplicar nota",
+                subtitulo=f"{nota.numero_nota_credito} sobre {factura['numero_factura']}",
+                icono="fa5s.file-invoice-dollar",
+                saldo=CambioDeSaldo("Saldo de la factura", factura["saldo_pendiente"], "Nota aplicada", monto),
+                datos=[
+                    ("Disponible en la nota", monto_usd(nota.saldo_disponible)),
+                    ("Quedará en la nota", monto_usd(max(nota.saldo_disponible - monto, 0))),
+                ],
+                aviso="Una vez aplicada, no se puede deshacer desde el sistema.",
+            ),
+        ):
+            return
 
         try:
             self.nota_actualizada = NotaCreditoService.aplicar_nota_credito_cliente(

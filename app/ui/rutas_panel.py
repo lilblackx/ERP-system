@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSizePolicy,
     QSpacerItem,
@@ -30,6 +29,7 @@ from app.db.models import Ruta, Usuario
 from app.services.permisos import PermisoDenegadoError
 from app.services.rutas import RutaService
 from app.ui.carga_asincrona import CargaAsincronaMixin
+from app.ui.confirmacion import confirmar_operacion, resumen_cambio_de_estado
 from app.ui.message_box import MessageBox
 from app.ui.paginacion import ControlPaginacion, MixinPaginacion
 from app.ui.permisos_ui import MixinPermisos
@@ -327,12 +327,7 @@ class RutasPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWidget):
             estado_actual = ruta.estado_ruta or "ACTIVO"
             nuevo_estado = "INACTIVO" if estado_actual == "ACTIVO" else "ACTIVO"
 
-            respuesta = MessageBox.question(
-                self,
-                "Confirmar",
-                f"¿Cambiar el estado de la ruta '{ruta.nombre_ruta}' a {nuevo_estado}?",
-            )
-            if respuesta != QMessageBox.StandardButton.Yes:
+            if not confirmar_operacion(self, resumen_cambio_de_estado("ruta", ruta.nombre_ruta, nuevo_estado)):
                 return
 
             RutaService.cambiar_estado(session, id_ruta, nuevo_estado, id_usuario=self.usuario.id_usuario)

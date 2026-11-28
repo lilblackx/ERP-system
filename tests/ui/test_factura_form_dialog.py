@@ -19,6 +19,7 @@ from unittest.mock import MagicMock
 from PySide6.QtWidgets import QDialog, QMessageBox, QSizePolicy
 
 import app.ui.factura_form_dialog as ffd
+from app.ui import confirmacion
 from tests.factories import (
     crear_cliente,
     crear_precio_producto,
@@ -946,11 +947,11 @@ def _con_un_item(qtbot, monkeypatch, id_usuario=1):
 def _responder_pregunta(monkeypatch, boton):
     preguntas = []
 
-    def _question(*args, **kwargs):
-        preguntas.append(args)
-        return boton
+    def _preguntar(parent, resumen):
+        preguntas.append((parent, resumen.titulo, resumen.mensaje))
+        return boton == QMessageBox.StandardButton.Yes
 
-    monkeypatch.setattr(ffd.MessageBox, "question", staticmethod(_question))
+    monkeypatch.setattr(confirmacion, "_preguntar", _preguntar)
     return preguntas
 
 

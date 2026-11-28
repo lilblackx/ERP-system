@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSizePolicy,
     QSpacerItem,
@@ -38,6 +37,7 @@ from app.services.permisos import PermisoDenegadoError
 from app.services.vendedores import VendedorService
 from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.carga_asincrona import CargaAsincronaMixin
+from app.ui.confirmacion import confirmar_operacion, resumen_cambio_de_estado
 from app.ui.mapa_rutas_panel import MapaRutasPanel
 from app.ui.message_box import MessageBox
 from app.ui.paginacion import ControlPaginacion, MixinPaginacion
@@ -567,12 +567,9 @@ class VendedoresPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWidg
             estado_actual = vendedor.estado_vendedor or "ACTIVO"
             nuevo_estado = "INACTIVO" if estado_actual == "ACTIVO" else "ACTIVO"
 
-            respuesta = MessageBox.question(
-                self,
-                "Confirmar",
-                f"¿Cambiar el estado del vendedor '{vendedor.nombre_vendedor}' a {nuevo_estado}?",
-            )
-            if respuesta != QMessageBox.StandardButton.Yes:
+            if not confirmar_operacion(
+                self, resumen_cambio_de_estado("vendedor", vendedor.nombre_vendedor, nuevo_estado)
+            ):
                 return
 
             VendedorService.cambiar_estado(session, id_vendedor, nuevo_estado, id_usuario=self.usuario.id_usuario)

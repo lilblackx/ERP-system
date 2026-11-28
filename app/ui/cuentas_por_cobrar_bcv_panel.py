@@ -45,6 +45,7 @@ from app.services.tasas import TasaService
 from app.services.tesoreria import BancoService, CajaService
 from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.carga_asincrona import CargaAsincronaMixin, sesion_para_dialogo
+from app.ui.confirmacion import CambioDeSaldo, Resumen, confirmar_operacion, monto_usd
 from app.ui.conversion_bolivares import ConversionBolivaresMixin
 from app.ui.factura_detalle_dialog import VerFacturaDesdeFilaMixin
 from app.ui.filtros_catalogo import llenar_combo_vendedores, tarea_vendedores_para_filtro
@@ -543,6 +544,31 @@ class PagoCobroBCVDialog(ConversionBolivaresMixin, QDialog):
                 tasa_cambio = tasa
             # Siempre guardar el ID de la tasa si está seleccionada
             id_tasa = self._id_tasa_seleccionada
+
+        # Zelle y Binance se pagan en dolares: ahi no se muestra un equivalente en otra moneda.
+        equivalente = None
+        if monto_bolivares and metodo_pago not in METODOS_EN_DOLARES:
+            equivalente = f"{monto_bolivares:,.2f}"
+        factura = self.cuenta.factura
+        cliente = factura.cliente.nombre_razon_social if factura and factura.cliente else None
+        if not confirmar_operacion(
+            self,
+            Resumen(
+                "Confirmar cobro BCV",
+                "Registrar cobro",
+                subtitulo=" · ".join(filter(None, [cliente, factura.numero_factura if factura else None])),
+                icono="fa5s.hand-holding-usd",
+                saldo=CambioDeSaldo("Saldo de la factura", self.cuenta.saldo_pendiente, "Este cobro", monto or 0),
+                datos=[
+                    ("Método", self.metodo_combo.currentText()),
+                    ("Entra en", self.origen_combo.currentText()),
+                    ("Monto en moneda local", equivalente),
+                    ("Referencia", referencia),
+                ],
+                aviso="Una vez registrado, el cobro no se puede anular desde el sistema.",
+            ),
+        ):
+            return
 
         try:
             session = self.session_factory()
@@ -1129,6 +1155,31 @@ class AbonoGeneralBCVDialog(ConversionBolivaresMixin, QDialog):
                 else:
                     # Si no hay tasa BCV, usar 1.0 como tasa por defecto para efectivo
                     tasa_cambio = Decimal("1.00")
+
+            datos = [
+                ("Método", self.metodo_combo.currentText()),
+                ("Entra en", self.origen_combo.currentText()),
+                ("Referencia", self.referencia_input.text().strip()),
+            ]
+            saldo = None
+            if self.deuda_total is not None:  # si no se pudo consultar la deuda, no se inventa un saldo
+                saldo = CambioDeSaldo(
+                    "Deuda BCV del cliente", self.deuda_total, "Este abono", monto_abono, excedente_a_favor=True
+                )
+            if not confirmar_operacion(
+                self,
+                Resumen(
+                    "Confirmar abono BCV",
+                    "Registrar abono",
+                    subtitulo=self.cliente.nombre_razon_social if self.cliente else "",
+                    icono="fa5s.hand-holding-usd",
+                    saldo=saldo,
+                    monto=None if saldo else ("Monto del abono", monto_usd(monto_abono)),
+                    datos=datos,
+                    aviso="Una vez registrado, el abono no se puede anular desde el sistema.",
+                ),
+            ):
+                return
 
             # Aplicar abono general usando el servicio BCV
             session = self.session_factory()

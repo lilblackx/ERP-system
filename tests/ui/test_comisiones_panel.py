@@ -115,8 +115,6 @@ def test_dialogo_de_pago_envia_ids_y_monto_confirmado_al_servicio(qtbot, monkeyp
         "pagar_comisiones_vendedor",
         staticmethod(lambda *a, **k: llamada.update(k) or SimpleNamespace(id_pago_comision=1)),
     )
-    monkeypatch.setattr(comp.MessageBox, "question", lambda *a, **k: comp.QMessageBox.StandardButton.Yes)
-
     dialogo._validar_y_aceptar()
 
     assert llamada["ids_comision"] == [10, 11]

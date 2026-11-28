@@ -571,6 +571,23 @@ y escribe correo + contraseña: servidor/puerto/TLS salen del catálogo `PROVEED
 - Consecuencia a tener presente: si el saldo a favor cubre la factura entera, nace pagada y sus comisiones se liberan,
   y una factura con comisiones liberadas no se puede anular (misma regla que una venta de contado).
 
+### Confirmación: una sola ventana para toda la app (2026-11-28)
+
+- **Toda** pregunta de «¿seguro?» usa `app/ui/confirmacion.py`: cobros, pagos (también de comisiones), notas de
+  crédito, movimientos de caja y banco, compras, permisos, anulaciones, cierre de turno, cambios de estado, tasa,
+  moneda de una cuenta, pedido en curso y cierre de sesión. `MessageBox` quedó solo para avisos (`question` ya no
+  existe) y `tests/ui/test_confirmacion_unica.py` falla si una pantalla abre su propia pregunta.
+- **Para agregar una:** armar un `Resumen` y llamar a `confirmar_operacion`; solo se llena lo que aplique. Saldo que
+  cambia: `CambioDeSaldo`. Listas: `Tabla` (hasta 8 líneas). Anulaciones y borrados: `peligro=True`. Activar o
+  desactivar un registro: `resumen_cambio_de_estado`. El botón dice la acción, nunca «Confirmar».
+- «Cancelar» es el botón por defecto: Enter no confirma. Única excepción, `enter_confirma=True` en «¿Desea mantener el
+  pedido?», donde lo seguro es conservarlo.
+- No la piden emitir factura (se puede anular y frenaría la venta diaria) ni abrir caja (ya va en dos pasos).
+- **En los tests de UI** la confirmación se da por aceptada y un aviso modal que nadie conteste hace fallar el test
+  (`tests/ui/conftest.py`). Antes un error inesperado abría un aviso real y la suite entera quedaba colgada.
+- **La deuda que muestra el abono general** se suma sobre todas las cuentas del cliente. Antes sumaba solo la primera
+  página del listado (20 cuentas, pagadas incluidas) y con historia salía mal, igual que el monto sugerido.
+
 ### Bloqueo de computadoras sin actualizar (migración 0111, 2026-11-27)
 
 - La app se conecta como `NexoERP/<NIVEL_BASE>` (`app/version.py`). Un trigger por tabla de dinero, stock y auditoría

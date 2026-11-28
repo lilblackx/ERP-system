@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -30,6 +29,7 @@ from app.db.models import Caja
 from app.services.empresa import EmpresaService
 from app.services.permisos import PermisoDenegadoError
 from app.services.tesoreria import CajaService
+from app.ui.confirmacion import Resumen, confirmar_operacion, monto_usd
 from app.ui.corte_caja_pdf import generar_pdf_corte_caja, imprimir_corte_caja
 from app.ui.message_box import MessageBox
 from app.ui.numeric_inputs import NumericFieldType, NumericLineEdit
@@ -410,21 +410,26 @@ class CajaCierreDialog(QDialog):
         monto_fisico = self.monto_fisico_input.get_value() or Decimal("0.00")
         diferencia = monto_fisico - self.saldo_calculado
 
-        mensaje_confirmacion = (
-            "Esta acción cierra el turno y fija el saldo de cierre mostrado arriba.\n"
-            "No se puede deshacer desde la aplicación. ¿Confirma el cierre?"
-        )
-
+        resultado = "Sin diferencia"
         if abs(diferencia) >= Decimal("0.01"):
             tipo_dif = "sobrante" if diferencia > 0 else "faltante"
-            mensaje_confirmacion += f"\n\nHay una diferencia de ${abs(diferencia):,.2f} ({tipo_dif})."
+            resultado = f"${abs(diferencia):,.2f} ({tipo_dif})"
 
-        respuesta = MessageBox.question(
+        if not confirmar_operacion(
             self,
-            "Confirmar cierre de turno",
-            mensaje_confirmacion,
-        )
-        if respuesta != QMessageBox.StandardButton.Yes:
+            Resumen(
+                "Confirmar cierre de turno",
+                "Cerrar turno",
+                subtitulo=self.caja.nombre_caja or "",
+                icono="fa5s.lock",
+                datos=[
+                    ("Saldo calculado", monto_usd(self.saldo_calculado)),
+                    ("Efectivo contado", monto_usd(monto_fisico)),
+                    ("Diferencia", resultado),
+                ],
+                aviso="Se cierra el turno y se fija su saldo de cierre. No se puede deshacer desde la aplicación.",
+            ),
+        ):
             return
 
         try:

@@ -26,6 +26,7 @@ from app.services.empresa import EmpresaService
 from app.services.exportacion import exportar_excel, exportar_pdf
 from app.services.moneda_cuentas import MONEDA_BS, MONEDA_COP, MONEDA_USD
 from app.ui.calendario import CalendarioApp
+from app.ui.confirmacion import Resumen, Tabla, confirmar_operacion
 from app.ui.message_box import MessageBox
 from app.ui.numeric_inputs import NumericFieldType, NumericLineEdit
 from app.ui.pantalla import ajustar_tamano, hacer_desplazable
@@ -831,6 +832,31 @@ class ConciliacionBancosDialog(QDialog):
             f"Saldo Final {moneda}: {saldo_final:,.2f}",
         )
 
+    def _confirmar_movimientos(self) -> bool:
+        filas = [
+            (
+                movimiento["referencia"] or movimiento["descripcion"] or "—",
+                str(movimiento["tipo"]).capitalize(),
+                self._formato_monto(float(movimiento["monto"] if self._es_usd else movimiento.get("monto_bs") or 0)),
+            )
+            for movimiento in self._movimientos_manuales
+        ]
+        return confirmar_operacion(
+            self,
+            Resumen(
+                "Confirmar movimientos bancarios",
+                "Guardar movimientos",
+                subtitulo=self.cuenta_combo.currentText(),
+                icono="fa5s.university",
+                tabla=Tabla(("Referencia", "Tipo", "Monto"), filas, que="movimientos"),
+                datos=[
+                    ("Fecha", self._fecha_conciliacion.toPython().strftime("%d/%m/%Y")),
+                    ("Movimientos", len(filas)),
+                ],
+                aviso="Una vez guardados, los movimientos no se pueden anular desde el sistema.",
+            ),
+        )
+
     def _guardar_movimientos(self):
         """Guarda los movimientos manuales en la base de datos."""
         if not self._movimientos_manuales:
@@ -840,6 +866,9 @@ class ConciliacionBancosDialog(QDialog):
         id_cuenta = self.cuenta_combo.currentData()
         if id_cuenta is None:
             MessageBox.warning(self, "Selección requerida", "Seleccione una cuenta bancaria.")
+            return
+
+        if not self._confirmar_movimientos():
             return
 
         fecha = self._fecha_conciliacion.toPython()

@@ -1,6 +1,6 @@
 import pytest
 from PySide6.QtCore import QCoreApplication, QSettings, QTimer
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 from app.ui import animaciones, carga_asincrona, notificaciones_leidas, permisos_ui
 from app.utils import caja_local, impresora_local, novedades_local
@@ -123,17 +123,26 @@ def _sin_cargas_iniciales_diferidas(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _sin_preguntas_modales_reales(monkeypatch):
-    """MessageBox.question abre un dialogo modal real (exec) que nadie contesta en un test: se queda
-    esperando para siempre. Pasaba al cerrar un FacturaFormDialog con items en el carrito (done() pregunta
-    "¿Desea mantener el pedido?"): el teardown de qtbot cierra los widgets, aparecia la pregunta y el worker
-    de xdist se colgaba -- la suite entera quedaba esperando. Por defecto se contesta "No"; el test que
-    verifique una pregunta la parchea el mismo (ese patch se aplica encima de este)."""
-    from PySide6.QtWidgets import QMessageBox
-
+def _sin_avisos_modales_reales(monkeypatch):
+    """Un aviso modal (exec) no lo contesta nadie en un test: el worker de xdist se queda esperando y la suite entera
+    se cuelga (paso con un error inesperado que terminaba en MessageBox.critical). Si un test llega a abrir uno, falla
+    en el acto y dice cual; el que espere un aviso parchea el metodo que corresponda."""
     from app.ui.message_box import MessageBox
 
-    monkeypatch.setattr(MessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.No))
+    def aviso_sin_contestar(self):
+        textos = " | ".join(etiqueta.text() for etiqueta in self.findChildren(QLabel) if etiqueta.text())
+        raise AssertionError(f"Aviso modal sin contestar en un test: {self.windowTitle()}: {textos}")
+
+    monkeypatch.setattr(MessageBox, "exec", aviso_sin_contestar)
+
+
+@pytest.fixture(autouse=True)
+def _operaciones_confirmadas(monkeypatch):
+    """Toda confirmacion de la app pasa por app/ui/confirmacion.py. Los tests que ejercitan una operacion la dan por
+    confirmada; el que prueba la pregunta o la cancelacion reemplaza esta respuesta."""
+    from app.ui import confirmacion
+
+    monkeypatch.setattr(confirmacion, "_preguntar", lambda *args: True)
 
 
 @pytest.fixture(autouse=True)

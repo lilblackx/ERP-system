@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSizePolicy,
     QSpacerItem,
@@ -42,6 +41,7 @@ from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.auto_refresco import AutoRefresco
 from app.ui.caja_apertura_dialog import CajaAperturaDialog
 from app.ui.carga_asincrona import CargaAsincronaMixin
+from app.ui.confirmacion import Resumen, confirmar_operacion, monto_usd
 from app.ui.devolver_nota_credito_dialog import DevolverNotaCreditoDialog
 from app.ui.factura_detalle_dialog import FacturaDetalleDialog, tarea_cargar_factura
 from app.ui.factura_form_dialog import FacturaFormDialog
@@ -233,6 +233,35 @@ def _tarea_cargar_facturas(session, id_carga: int, **filtros) -> dict:
         return {"id_carga": id_carga, "resultado": VentaService.listar_facturas(session, **filtros)}
     except PermisoDenegadoError:
         return {"id_carga": id_carga, "sin_permiso": True}
+
+
+def _resumen_anular_factura(session_factory, id_factura: int, motivo: str) -> Resumen:
+    subtitulo, total = "", None
+    session = session_factory()
+    try:
+        factura = session.get(FacturaVenta, id_factura)
+        if factura is not None:
+            cliente = factura.cliente.nombre_razon_social if factura.cliente else None
+            subtitulo = " · ".join(filter(None, [factura.numero_factura, cliente]))
+            total = monto_usd(factura.total_venta - (factura.monto_descuento or 0) + (factura.monto_iva or 0))
+    except Exception:  # sin estos datos igual se puede confirmar: la anulacion valida por su cuenta
+        logger.warning("No se pudo leer la factura %s para el resumen de anulacion", id_factura, exc_info=True)
+    finally:
+        session.close()
+    return Resumen(
+        "Anular factura",
+        "Anular factura",
+        subtitulo=subtitulo,
+        icono="fa5s.ban",
+        datos=[("Total de la factura", total), ("Motivo", motivo)],
+        efectos=[
+            ("fa5s.boxes", "El stock vendido vuelve al inventario."),
+            ("fa5s.file-invoice-dollar", "Lo que el cliente haya pagado queda como nota de crédito a su favor."),
+            ("fa5s.undo", "El saldo a favor que se le aplicó vuelve a la nota de la que salió."),
+        ],
+        aviso="La anulación no se puede deshacer.",
+        peligro=True,
+    )
 
 
 class FacturacionPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWidget):
@@ -793,12 +822,7 @@ class FacturacionPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWid
         if not ok or not motivo:
             return
 
-        respuesta = MessageBox.question(
-            self,
-            "Confirmar",
-            "¿Anular esta factura? Se repondrá el stock vendido y no se puede deshacer.",
-        )
-        if respuesta != QMessageBox.StandardButton.Yes:
+        if not confirmar_operacion(self, _resumen_anular_factura(self.session_factory, id_factura, motivo)):
             return
 
         session = self.session_factory()
@@ -841,13 +865,18 @@ class FacturacionPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWid
             if nota is None or nota.saldo_disponible <= 0:
                 return
 
-            respuesta = MessageBox.question(
+            if not confirmar_operacion(
                 self,
-                "Nota de crédito generada",
-                f"Se generó la nota de crédito {nota.numero_nota_credito} por "
-                f"${float(nota.saldo_disponible):,.2f}. ¿Deseas devolver el dinero al cliente ahora?",
-            )
-            if respuesta != QMessageBox.StandardButton.Yes:
+                Resumen(
+                    "Nota de crédito generada",
+                    "Devolver ahora",
+                    subtitulo=nota.numero_nota_credito,
+                    icono="fa5s.file-invoice-dollar",
+                    monto=("Saldo a favor del cliente", monto_usd(nota.saldo_disponible)),
+                    mensaje="¿Deseas devolver el dinero al cliente ahora?",
+                    cancelar="Después",
+                ),
+            ):
                 return
 
             dialogo = DevolverNotaCreditoDialog(session, self.usuario.id_usuario, [nota], parent=self)
