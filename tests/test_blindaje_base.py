@@ -14,6 +14,7 @@ from app.services.auditoria_base import AuditoriaBaseService
 from app.services.notificaciones import NotificacionesService
 from app.services.permisos import PermisoDenegadoError
 from app.utils import dpapi
+from app.version import NIVEL_BASE
 from tests.conftest import TEST_DB_NAME, _odbc_connect_str, matar_sesiones_y_borrar_login
 from tests.factories import (
     crear_caja,
@@ -80,7 +81,7 @@ def test_proteger_env_es_idempotente_y_deja_copia(tmp_path):
 def test_la_cadena_de_conexion_se_identifica_como_la_app_y_cifra():
     url = config.get_database_url()
 
-    assert "APP%3DNexoERP%3B" in url
+    assert f"APP%3DNexoERP%2F{NIVEL_BASE}%3B" in url
     assert "Encrypt%3Dyes" in url
 
 

@@ -35,12 +35,13 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from app.config import validar_configuracion
-from app.db.migrar import verificar_migraciones_al_dia
+from app.db.migrar import VersionAnteriorError, verificar_migraciones_al_dia
 from app.db.session import engine
 from app.logging_config import setup_logging
 from app.rutas import ARCHIVO_CONFIG, ARCHIVO_ICONO, DIR_LOGS
 from app.services.db_utils import (
     MENSAJE_CONEXION_PERDIDA,
+    TITULO_ACTUALIZAR,
     es_conexion_perdida,
     mensaje_de_error_bd,
     mensaje_de_texto_bd,
@@ -86,6 +87,10 @@ def _error_de_arranque(exc: Exception) -> None:
     veria que "no abre" y nada mas."""
     logging.getLogger(__name__).critical("No se pudo iniciar la aplicacion", exc_info=exc)
     app = QApplication.instance() or QApplication(sys.argv)
+    if isinstance(exc, VersionAnteriorError):  # un solo mensaje, sin rutas ni detalles: dice que hacer
+        QMessageBox.critical(None, TITULO_ACTUALIZAR, str(exc))
+        del app
+        return
     detalle = str(exc).strip() or exc.__class__.__name__
     # Un fallo de la base (servidor apagado o inaccesible) no debe enseñar el SQL ni el texto del driver: queda en
     # el log.

@@ -538,6 +538,26 @@ y escribe correo + contraseña: servidor/puerto/TLS salen del catálogo `PROVEED
   (`Cliente.vendedor_cliente`, no los de otro vendedor ni los sin asignar). Antes cualquier llamada directa lo devolvía
   sin pedir nada. La ventana pasa el usuario también a la exportación a Excel/PDF.
 
+### Bloqueo de computadoras sin actualizar (migración 0111, 2026-11-27)
+
+- La app se conecta como `NexoERP/<NIVEL_BASE>` (`app/version.py`). Un trigger por tabla de dinero, stock y auditoría
+  rechaza las escrituras de un nivel menor al de `dbo.version_minima_app` (error 51090, marca `NEXO_VERSION_ANTERIOR`).
+  Las versiones anteriores dicen `NexoERP` a secas; además **ninguna** puede iniciar sesión, porque su modelo de
+  `auditoria` inserta con `OUTPUT` (error 334 con triggers). SSMS, el Agent y el instalador no se frenan.
+- **Lo que ve el usuario.** Una versión anterior (código que ya no se puede cambiar) muestra «Error de conexión: No se
+  pudo conectar con el servidor»: probado ejecutando el código real de la 1.1.3. Desde esta versión el mensaje es
+  «Actualice esta computadora» al abrir, al iniciar sesión y al guardar (`MENSAJE_ACTUALIZAR`), y si la computadora es
+  más nueva que el servidor, «Actualice primero el servidor». El instalador, al actualizar el servidor, avisa qué verán
+  las demás y lista las conectadas en los últimos 30 días.
+- **Al publicar una versión que cambie reglas de datos:** subir `NIVEL_BASE` y agregar una migración con
+  `UPDATE dbo.version_minima_app SET nivel = <el mismo>` (una prueba exige que coincidan). Toda versión desde esta
+  pide actualizarse sola cuando la base tiene migraciones con número mayor que las que conoce.
+- **Tabla nueva de dinero:** necesita su trigger `trg_version_<tabla>` y `implicit_returning=False` en el modelo.
+  Nunca en `correlativos` ni `cola_correos`: se actualizan con `OUTPUT` sin `INTO` y dejaría de facturar.
+- **Emergencia** (volver a admitir la versión anterior), como administrador de SQL: `UPDATE dbo.version_minima_app SET
+  nivel = 1;`. No basta para la 1.1.3 o anteriores: también habría que quitar el trigger de `auditoria`
+  (`DISABLE TRIGGER dbo.trg_version_auditoria ON dbo.auditoria;`). Hacerlo reabre los riesgos descritos arriba.
+
 ### Cuentas en dólares sin saldo en bolívares (migración 0102, 2026-11-15)
 
 - **El defecto:** los cobros por Zelle y Binance son en dólares y entran a una cuenta en dólares, pero el diálogo calcula

@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 
 from app.rutas import ARCHIVO_CONFIG, EMPAQUETADA
 from app.utils import dpapi
+from app.version import NIVEL_BASE
 
 # Desarrollo: .env en la raiz del proyecto. Instalada: config.env en ProgramData, que escribe el
 # instalador (conexion a SQL Server, rol SERVIDOR/ESTACION, etc.) -- ningun .env suelto se lee.
@@ -122,6 +123,7 @@ def get_database_url() -> str:
         # propio instalado en las estaciones se puede poner 'no' y evitar un intermediario en la red.
         f"Encrypt=yes;"
         f"TrustServerCertificate={DB_TRUST_SERVER_CERTIFICATE};"
-        f"APP={NOMBRE_APLICACION_SQL};"
+        # Nombre y nivel de compatibilidad: la base frena a las versiones anteriores (migrations/0111).
+        f"APP={NOMBRE_APLICACION_SQL}/{NIVEL_BASE};"
     )
     return "mssql+pyodbc:///?odbc_connect=" + urllib.parse.quote_plus(odbc_str)

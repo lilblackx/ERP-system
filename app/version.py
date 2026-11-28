@@ -18,5 +18,11 @@ Criterio para escribir las novedades (DISCRETAS, y las pruebas lo hacen cumplir)
 
 VERSION = "1.1.3"
 
+# Nivel de compatibilidad con la base. La app lo declara al conectarse ("NexoERP/<nivel>") y la base rechaza las
+# escrituras de un nivel menor al exigido (migrations/0111, tabla version_minima_app). Subirlo SOLO cuando una version
+# cambie reglas de datos que una computadora sin actualizar romperia, y en la misma entrega agregar la migracion que
+# actualice el nivel (una prueba exige que coincidan).
+NIVEL_BASE = 2
+
 # Pagina de presentacion de la app (landing page). Se abre en el navegador desde la ventana de Novedades.
 URL_SITIO_WEB = "https://nexo-erp-dig.pages.dev/#inicio"

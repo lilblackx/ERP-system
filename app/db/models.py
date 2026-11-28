@@ -245,6 +245,8 @@ class ColaCorreo(Base):
 
 class Auditoria(Base):
     __tablename__ = "auditoria"
+    # Tiene trigger de version (migrations/0111): SQL Server no admite OUTPUT sin INTO.
+    __table_args__ = {"implicit_returning": False}
 
     id_auditoria: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     id_usuario: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
@@ -626,6 +628,8 @@ class CompraOC(Base):
 
 class CompraOCDetalle(Base):
     __tablename__ = "compra_oc_detalle"
+    # Tiene trigger de version en INSERT (migrations/0111): SQL Server no admite OUTPUT sin INTO.
+    __table_args__ = {"implicit_returning": False}
 
     id_detalle: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     id_oc: Mapped[int] = mapped_column(BigInteger, ForeignKey("compra_oc.id_oc"), nullable=False)
@@ -829,6 +833,8 @@ class CuentaPorPagar(Base):
 
 class CuentaPorCobrarOtro(Base):
     __tablename__ = "cuentas_por_cobrar_otros"
+    # Tiene trigger de version (migrations/0111): SQL Server no admite OUTPUT sin INTO.
+    __table_args__ = {"implicit_returning": False}
 
     id_cuenta: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     monto_total: Mapped[decimal.Decimal] = mapped_column(Numeric(18, 2), nullable=False)
@@ -850,6 +856,8 @@ class ConciliacionPartida(Base):
     no mueve caja/banco: el dinero ya entro con la transferencia (migrations/0090)."""
 
     __tablename__ = "conciliaciones_partida"
+    # Tiene trigger de version (migrations/0111): SQL Server no admite OUTPUT sin INTO.
+    __table_args__ = {"implicit_returning": False}
 
     id_conciliacion: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     id_partida: Mapped[int] = mapped_column(BigInteger, ForeignKey("cuentas_por_pagar_otros.id_cuenta"), nullable=False)
@@ -873,6 +881,8 @@ class CuentaPorPagarOtro(Base):
     """
 
     __tablename__ = "cuentas_por_pagar_otros"
+    # Tiene trigger de version (migrations/0111): SQL Server no admite OUTPUT sin INTO.
+    __table_args__ = {"implicit_returning": False}
 
     id_cuenta: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     id_cuenta_bancaria: Mapped[int] = mapped_column(

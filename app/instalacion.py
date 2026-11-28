@@ -37,6 +37,7 @@ Comandos:
 
 import argparse
 import json
+import logging
 import re
 import secrets
 import socket
@@ -637,13 +638,67 @@ def cmd_actualizar(datos: dict) -> str:
         bool(datos.get("windows_auth")),
     )
     try:
+        nivel_antes = _nivel_exigido(motor)
         aplicar_migraciones(motor)
+        aviso_estaciones = _aviso_de_estaciones_bloqueadas(motor, nivel_antes)
     except Exception as exc:
         raise ErrorInstalacion(_traducir_error(exc)) from exc
     finally:
         motor.dispose()
-    mensajes = ["Base de datos actualizada.", *_reparar_respaldos(datos, config, destino.parent)]
+    mensajes = ["Base de datos actualizada.", *aviso_estaciones, *_reparar_respaldos(datos, config, destino.parent)]
     return " ".join(mensajes)
+
+
+def _nivel_exigido(motor) -> int:
+    """Nivel minimo de app que exige la base (migrations/0111); 1 si todavia no lo exige."""
+    from sqlalchemy import text
+
+    with motor.connect() as connection:
+        if connection.execute(text("SELECT OBJECT_ID(N'dbo.version_minima_app', N'U')")).scalar() is None:
+            return 1
+        return connection.execute(text("SELECT [nivel] FROM dbo.version_minima_app WHERE [id] = 1")).scalar() or 1
+
+
+def _aviso_de_estaciones_bloqueadas(motor, nivel_antes: int) -> list[str]:
+    """Solo cuando ESTA actualizacion subio el nivel: que va a pasar en las demas computadoras, que mensaje veran
+    (la version que tienen no puede mostrar otro) y cuales se han conectado ultimamente. Si no se pueden listar, se
+    avisa igual: un fallo aca no invalida la actualizacion."""
+    from sqlalchemy import text
+
+    if _nivel_exigido(motor) <= nivel_antes:
+        return []
+    equipos: list[str] = []
+    try:
+        with motor.connect() as connection:
+            equipos = [
+                fila[0]
+                for fila in connection.execute(
+                    text(
+                        "SELECT nombre FROM dbo.licencia_estaciones "
+                        "WHERE ultima_vez >= DATEADD(DAY, -30, GETDATE()) AND nombre <> :servidor "
+                        "GROUP BY nombre ORDER BY nombre"
+                    ),
+                    {"servidor": socket.gethostname()[:60]},
+                )
+            ]
+    except Exception:
+        logging.getLogger(__name__).warning("No se pudo listar las estaciones registradas", exc_info=True)
+    aviso = (
+        "AVISO: desde ahora las computadoras con una version anterior no pueden entrar ni guardar nada: instale esta "
+        "misma version en cada una."
+    )
+    if nivel_antes < 2:  # habia (o podia haber) computadoras que no saben decir que estan atrasadas
+        aviso += (
+            " Las que tengan la 1.1.2 o anterior mostraran 'Error de conexion: No se pudo conectar con el servidor'. "
+            "NO es la red."
+        )
+    aviso += (
+        " Las que tengan una copia anterior de la 1.2.0 mostraran 'Actualice esta computadora': ejecute tambien en "
+        "ellas este instalador, aunque ya digan 1.2.0."
+    )
+    if equipos:
+        aviso += f" Equipos conectados en los ultimos 30 dias: {', '.join(equipos)}."
+    return [aviso]
 
 
 def _reparar_respaldos(datos: dict, config: dict[str, str], directorio_datos: Path) -> list[str]:

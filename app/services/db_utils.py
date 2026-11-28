@@ -84,6 +84,14 @@ _MARCAS_CONEXION_PERDIDA = (
 MENSAJE_CONEXION_PERDIDA = (
     "Se perdió la conexión con el servidor. Revisa la red e inténtalo de nuevo; si sigue, avisa a soporte."
 )
+# La base rechaza a una computadora con la app sin actualizar (migrations/0111) con esta marca en el error.
+MARCA_VERSION_ANTERIOR = "nexo_version_anterior"
+TITULO_ACTUALIZAR = "Actualice esta computadora"
+MENSAJE_ACTUALIZAR = (
+    "Esta computadora tiene una versión anterior de Nexo ERP y el servidor ya se actualizó.\n\n"
+    "Para seguir trabajando, instale en esta computadora la misma versión que tiene el servidor.\n\n"
+    "No es un problema de red. Lo que intentó guardar ahora no quedó registrado."
+)
 MENSAJE_BD_OCUPADA = "El sistema está ocupado con otra operación. Inténtalo de nuevo en unos segundos."
 MENSAJE_BD_GENERICO = (
     "Ocurrió un error al acceder a la base de datos. Inténtalo de nuevo; si continúa, avisa a soporte."
@@ -110,6 +118,11 @@ def es_conexion_perdida(exc: BaseException) -> bool:
     return False
 
 
+def es_version_anterior(exc: BaseException) -> bool:
+    """True si la base rechazo la escritura porque esta computadora tiene la app sin actualizar."""
+    return MARCA_VERSION_ANTERIOR in str(exc).lower()
+
+
 def es_base_no_disponible(exc: BaseException) -> bool:
     """True si la base todavia no atiende: conexion rechazada o cortada, o SQL Server ya arriba pero sin poder abrir
     la base (4060, mientras la recupera tras un apagon). Es lo normal justo al encender el servidor. El 4060 no entra
@@ -134,6 +147,8 @@ def es_duplicado(exc: BaseException, indice: str) -> bool:
 def mensaje_de_error_bd(exc: BaseException) -> str | None:
     """Mensaje para el usuario si `exc` es un error de la base de datos (conexion perdida, bloqueo, deadlock u otro);
     None si no lo es. Nunca incluye el SQL ni el texto del driver: eso queda en el log."""
+    if es_version_anterior(exc):
+        return MENSAJE_ACTUALIZAR
     if es_conexion_perdida(exc):
         return MENSAJE_CONEXION_PERDIDA
     if _es_deadlock(exc) or _es_lock_timeout(exc):
@@ -159,6 +174,8 @@ def mensaje_de_texto_bd(texto: str) -> str | None:
     corresponde; None si es un mensaje normal. Es la red de seguridad de la interfaz: los avisos se arman con
     `f"No se pudo X: {exc}"` en decenas de sitios y ninguno debe enseñar el SQL (ver `MessageBox`)."""
     bajo = texto.lower()
+    if MARCA_VERSION_ANTERIOR in bajo:
+        return MENSAJE_ACTUALIZAR
     if not any(huella in bajo for huella in _HUELLAS_ERROR_BD_CRUDO):
         return None
     if any(marca in bajo for marca in _MARCAS_CONEXION_PERDIDA) or any(e.lower() in bajo for e in _SQLSTATES_CONEXION):
@@ -237,6 +254,8 @@ _ERRORES_TRIGGER_TRADUCCION = {
 def traducir_error_trigger(exc: Exception) -> str:
     """Traduce mensajes de error crudos de triggers SQL Server a mensajes amigables
     para el usuario. Si no hay coincidencia, retorna un mensaje genérico."""
+    if es_version_anterior(exc):
+        return MENSAJE_ACTUALIZAR
     texto = str(exc).lower()
     for clave, traduccion in _ERRORES_TRIGGER_TRADUCCION.items():
         if clave in texto:

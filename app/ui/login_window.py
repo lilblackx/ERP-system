@@ -22,6 +22,7 @@ from app.db.models import ConfiguracionEmpresa
 from app.db.session import SessionLocal
 from app.rutas import ARCHIVO_LOGO, NOMBRE_APP
 from app.services.auth import CuentaBloqueadaError, authenticate
+from app.services.db_utils import MENSAJE_ACTUALIZAR, TITULO_ACTUALIZAR, es_version_anterior
 from app.services.recuperacion_acceso import TIPO_DESBLOQUEO, TIPO_RECUPERAR_CLAVE
 from app.ui.animaciones import marcar_error, sacudir
 from app.ui.message_box import MessageBox
@@ -279,8 +280,11 @@ class LoginWindow(QDialog):
             dialogo = SolicitarCodigoDialog(SessionLocal, TIPO_DESBLOQUEO, nombre_usuario, parent=self)
             dialogo.exec()
             return
-        except Exception:
+        except Exception as exc:
             logger.exception("Fallo al autenticar al usuario '%s'", nombre_usuario)
+            if es_version_anterior(exc):  # no es la red: decirlo evita que busquen el problema donde no esta
+                MessageBox.critical(self, TITULO_ACTUALIZAR, MENSAJE_ACTUALIZAR)
+                return
             MessageBox.critical(
                 self,
                 "Error de conexión",
