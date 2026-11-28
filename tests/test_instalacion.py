@@ -481,7 +481,7 @@ def test_respaldos_crea_los_trabajos_con_sus_horarios(servidor_instalado, respal
             "JOIN msdb.dbo.sysschedules s ON s.schedule_id = js.schedule_id WHERE j.name LIKE N'Nexo ERP -%'"
         )
         horarios = {fila[0]: tuple(fila[1:]) for fila in cur.fetchall()}
-        assert horarios[instalacion.TRABAJO_COMPLETO] == (4, 1, 0, 190000)  # diario 19:00
+        assert horarios[instalacion.TRABAJO_COMPLETO] == (4, 8, 1, 0)  # revisa cada hora si falta
         assert horarios[instalacion.TRABAJO_LOG] == (4, 4, 30, 0)  # cada 30 minutos
         assert horarios[instalacion.TRABAJO_MANTENIMIENTO][0] == 8  # semanal
         cur.execute(
@@ -532,6 +532,196 @@ def test_respaldos_los_comandos_de_los_pasos_se_ejecutan(servidor_instalado, res
         assert len(comandos) == 3
         for comando in comandos:
             conn.execute(comando)
+
+
+def _completos_en_carpeta(cur):
+    cur.execute(
+        "SELECT COUNT(*) FROM msdb.dbo.backupset s "
+        "JOIN msdb.dbo.backupmediafamily m ON m.media_set_id = s.media_set_id "
+        "WHERE s.database_name = ? AND s.type = 'D' AND CHARINDEX(?, m.physical_device_name) = 1",
+        BASE,
+        CARPETA_RESPALDOS_TEST,
+    )
+    return cur.fetchone()[0]
+
+
+def _correr(cur, sql):
+    cur.execute(sql)
+    while cur.nextset():
+        pass
+
+
+def _comando_y_horario(cur, trabajo):
+    cur.execute(
+        "SELECT t.command, h.freq_type, h.freq_interval, h.freq_subday_type, h.freq_subday_interval, "
+        "h.active_start_time FROM msdb.dbo.sysjobs j JOIN msdb.dbo.sysjobsteps t ON t.job_id = j.job_id "
+        "AND t.step_id = 1 JOIN msdb.dbo.sysjobschedules js ON js.job_id = j.job_id "
+        "JOIN msdb.dbo.sysschedules h ON h.schedule_id = js.schedule_id WHERE j.name = ?",
+        trabajo,
+    )
+    return tuple(cur.fetchone())
+
+
+def test_el_respaldo_completo_se_hace_solo_cuando_falta(servidor_instalado, respaldos_sin_efectos_externos, tmp_path):
+    _, estado, mensaje = _ejecutar("respaldos", _datos_respaldos(), tmp_path)
+    assert estado == "OK", mensaje
+    comando = instalacion._comando_respaldo_completo_pendiente(BASE, CARPETA_RESPALDOS_TEST)
+    conn = _admin_pyodbc()
+    try:
+        cur = conn.cursor()
+        cur.execute("EXEC msdb.dbo.sp_delete_database_backuphistory @database_name = ?", BASE)
+
+        _correr(cur, comando)  # no hay ninguno: respalda
+        assert _completos_en_carpeta(cur) == 1
+        _correr(cur, comando)  # una hora despues ya esta cubierto
+        assert _completos_en_carpeta(cur) == 1
+
+        # Un completo guardado en otra carpeta (manual) no cubre al automatico.
+        cur.execute("EXEC msdb.dbo.sp_delete_database_backuphistory @database_name = ?", BASE)
+        cur.execute("EXEC master.dbo.xp_create_subdir ?", CARPETA_RESPALDOS_TEST + "_manual")
+        _correr(cur, instalacion._comando_respaldo(BASE, CARPETA_RESPALDOS_TEST + "_manual", "full"))
+        _correr(cur, comando)
+        cur.execute(
+            "SELECT COUNT(*) FROM msdb.dbo.backupset WHERE database_name = ? AND type = 'D'",
+            BASE,
+        )
+        assert cur.fetchone()[0] == 2
+    finally:
+        conn.close()
+
+
+SCRIPT_DRIVE_VIEJO = (
+    "# Generado por el instalador de Nexo ERP.\n"
+    "$origen = 'C:\\Respaldos\\Nexo'\n"
+    "$destino = 'G:\\Mi unidad\\Respaldos Nexo'\n"
+    "$dias = 5\n"
+    "Get-ChildItem -LiteralPath $destino -File | Remove-Item -Force\n"
+)
+
+
+def _instalar_respaldos_version_anterior(cur, tmp_path):
+    """Trabajos como los creaba la version anterior (completo incondicional a las 19:00, mantenimiento el domingo a
+    las 3 am) y su script de copia a Drive, junto al config.env."""
+    _, estado, mensaje = _ejecutar("respaldos", _datos_respaldos(dias_retencion="5"), tmp_path)
+    assert estado == "OK", mensaje
+    cur.execute(
+        "EXEC msdb.dbo.sp_update_jobstep @job_name = ?, @step_id = 1, @command = ?",
+        instalacion.TRABAJO_COMPLETO,
+        instalacion._comando_respaldo(BASE, CARPETA_RESPALDOS_TEST, "full"),
+    )
+    for trabajo, frecuencia, intervalo, hora in (
+        (instalacion.TRABAJO_COMPLETO, 4, 1, 190000),
+        (instalacion.TRABAJO_MANTENIMIENTO, 8, 1, 30000),
+    ):
+        cur.execute(
+            "DECLARE @h INT = (SELECT TOP 1 js.schedule_id FROM msdb.dbo.sysjobschedules js JOIN msdb.dbo.sysjobs j "
+            "ON j.job_id = js.job_id WHERE j.name = ?); EXEC msdb.dbo.sp_update_schedule @schedule_id = @h, "
+            f"@freq_type = {frecuencia}, @freq_interval = {intervalo}, @freq_recurrence_factor = 1, "
+            f"@freq_subday_type = 1, @active_start_time = {hora}",
+            trabajo,
+        )
+
+
+def _pasos(cur, trabajo):
+    cur.execute(
+        "SELECT t.step_name, t.command, t.on_fail_action FROM msdb.dbo.sysjobsteps t JOIN msdb.dbo.sysjobs j "
+        "ON j.job_id = t.job_id WHERE j.name = ? ORDER BY t.step_id",
+        trabajo,
+    )
+    return [tuple(fila) for fila in cur.fetchall()]
+
+
+def _actualizar(tmp):
+    datos = {"usuario_admin": DB_USER, "clave_admin": DB_PASSWORD, "config_destino": str(tmp / "config.env")}
+    codigo, estado, mensaje = _ejecutar("actualizar", datos, tmp)
+    assert (codigo, estado) == (0, "OK"), mensaje
+    return mensaje
+
+
+def test_actualizar_corrige_los_respaldos_de_la_version_anterior(
+    servidor_instalado, respaldos_sin_efectos_externos, tmp_path
+):
+    tmp, _ = servidor_instalado
+    script = tmp / instalacion.SCRIPT_COPIA_DRIVE
+    conn = _admin_pyodbc()
+    try:
+        cur = conn.cursor()
+        _instalar_respaldos_version_anterior(cur, tmp_path)
+        pasos_antes = _pasos(cur, instalacion.TRABAJO_COMPLETO)
+        script.write_text(SCRIPT_DRIVE_VIEJO, encoding="utf-8-sig")
+
+        mensaje = _actualizar(tmp)
+
+        assert "Respaldos automaticos corregidos" in mensaje and "Google Drive corregida" in mensaje
+        assert "AVISO" not in mensaje
+        comando = _comando_y_horario(cur, instalacion.TRABAJO_COMPLETO)
+        assert comando[0] == instalacion._comando_respaldo_completo_pendiente(BASE, CARPETA_RESPALDOS_TEST)
+        assert comando[1:] == (4, 1, 8, 1, 0)  # cada hora
+        mantenimiento = _comando_y_horario(cur, instalacion.TRABAJO_MANTENIMIENTO)
+        assert (mantenimiento[1], mantenimiento[2], mantenimiento[5]) == (8, 64, 120000)  # sabado 12:00
+        # Solo cambia el comando del primer paso: la limpieza (con sus 5 dias) y el resto quedan igual.
+        pasos = _pasos(cur, instalacion.TRABAJO_COMPLETO)
+        assert pasos[1:] == pasos_antes[1:]
+        assert (pasos[0][0], pasos[0][2]) == (pasos_antes[0][0], pasos_antes[0][2])
+        assert script.read_text(encoding="utf-8-sig") == instalacion._texto_copia_drive(
+            r"C:\Respaldos\Nexo", r"G:\Mi unidad\Respaldos Nexo", 5
+        )
+        anterior = tmp / (instalacion.SCRIPT_COPIA_DRIVE + ".anterior")
+        assert anterior.read_text(encoding="utf-8-sig") == SCRIPT_DRIVE_VIEJO
+
+        # Actualizar otra vez: no duplica trabajos ni pisa la copia del script anterior.
+        _actualizar(tmp)
+        assert _comando_y_horario(cur, instalacion.TRABAJO_COMPLETO) == comando
+        assert anterior.read_text(encoding="utf-8-sig") == SCRIPT_DRIVE_VIEJO
+
+        # El diagnostico (solo lectura) corre completo.
+        ruta = Path(__file__).resolve().parent.parent / "scripts" / "diagnostico_respaldos.sql"
+        cur.execute(ruta.read_text(encoding="utf-8").replace("N'distribuidora_dj'", f"N'{BASE}'"))
+        secciones = set()
+        while True:
+            if cur.description:
+                columnas = [c[0] for c in cur.description]
+                filas = cur.fetchall()
+                if filas and columnas[0] == "seccion":
+                    secciones.add(filas[0][0][:1])
+            if not cur.nextset():
+                break
+        assert {"1", "2", "6", "7"} <= secciones
+    finally:
+        conn.close()
+
+
+def test_actualizar_sin_respaldos_configurados_no_toca_ni_avisa(servidor_instalado, respaldos_sin_efectos_externos):
+    tmp, _ = servidor_instalado
+    (tmp / instalacion.SCRIPT_COPIA_DRIVE).unlink(missing_ok=True)
+
+    assert _actualizar(tmp) == "Base de datos actualizada."
+
+
+def test_actualizar_avisa_y_no_falla_si_no_puede_corregir_los_respaldos(
+    servidor_instalado, respaldos_sin_efectos_externos, tmp_path
+):
+    tmp, _ = servidor_instalado
+    script = tmp / instalacion.SCRIPT_COPIA_DRIVE
+    script.write_text("# script cambiado a mano\n", encoding="utf-8-sig")
+    conn = _admin_pyodbc()
+    try:
+        cur = conn.cursor()
+        _instalar_respaldos_version_anterior(cur, tmp_path)
+        cur.execute(
+            "EXEC msdb.dbo.sp_update_jobstep @job_name = ?, @step_id = 1, @command = N'SELECT 1'",
+            instalacion.TRABAJO_COMPLETO,
+        )
+
+        mensaje = _actualizar(tmp)
+
+        assert mensaje.startswith("Base de datos actualizada.")
+        assert mensaje.count("AVISO:") == 2
+        assert _comando_y_horario(cur, instalacion.TRABAJO_COMPLETO)[0] == "SELECT 1"
+        assert script.read_text(encoding="utf-8-sig") == "# script cambiado a mano\n"
+    finally:
+        conn.close()
+        script.unlink(missing_ok=True)
 
 
 def test_respaldos_con_ruta_de_drive_programa_la_copia(servidor_instalado, respaldos_sin_efectos_externos, tmp_path):

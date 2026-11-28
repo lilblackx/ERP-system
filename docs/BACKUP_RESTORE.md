@@ -85,15 +85,17 @@ parametros `/CarpetaRespaldos`, `/RutaDrive`, `/DiasRetencion`, `/Respaldos=0`):
 - Trabajos de **SQL Server Agent** (SSMS > SQL Server Agent > Trabajos), no un "Plan de
   mantenimiento" de SSMS: SQL Server no permite crear esos por script. Necesita SQL Server
   Standard o superior (Express no trae Agent; el instalador avisa y sigue).
-  - `Nexo ERP - Respaldo completo`: diario 19:00; despues borra los `.bak`/`.trn` con mas de N
-    dias (N = 3 por defecto, igual para completos y de log, en local y en Drive).
+  - `Nexo ERP - Respaldo completo`: corre cada hora, pero solo respalda si falta el completo que
+    corresponde (uno al empezar el dia y otro desde las 17:00). Asi un servidor apagado o suspendido a
+    la hora prevista lo hace en cuanto vuelve: SQL Agent no recupera un horario fijo perdido. Despues
+    borra los `.bak`/`.trn` con mas de N dias (N = 3 por defecto, igual para completos y de log).
   - `Nexo ERP - Respaldo de log de transacciones`: cada 30 min (la base queda en recovery FULL y
     el instalador toma un respaldo completo inicial, sin el los respaldos de log fallan).
-  - `Nexo ERP - Mantenimiento semanal`: domingo 03:00, `DBCC CHECKDB` + `sp_updatestats`.
+  - `Nexo ERP - Mantenimiento semanal`: sabado 12:00, `DBCC CHECKDB` + `sp_updatestats`.
 - Copia a Google Drive: tarea programada de Windows `Nexo ERP - Copia de respaldos a Google
   Drive` (cada 30 min, script `copiar_respaldos_drive.ps1` en la carpeta de datos) que copia los
   respaldos nuevos a la carpeta de **Google Drive para escritorio** indicada y borra de Drive los
-  de mas de N dias. Corre con la sesion del usuario que instalo (SQL Agent no ve esa unidad), asi
+  de mas de N dias, salvo el ultimo completo y los logs posteriores a el, que no caducan. Corre con la sesion del usuario que instalo (SQL Agent no ve esa unidad), asi
   que Drive para escritorio debe estar abierto con la sesion iniciada. La carpeta de Drive es
   **obligatoria** cuando se configuran respaldos. El asistente tiene el boton "Probar carpeta" (y
   no deja avanzar si falla); la prueba (`probar-drive`) comprueba que exista la unidad y la carpeta
@@ -110,7 +112,13 @@ parametros `/CarpetaRespaldos`, `/RutaDrive`, `/DiasRetencion`, `/Respaldos=0`):
   contrasena SMTP queda solo en el SQL Server del cliente (en Gmail: contrasena de aplicacion).
   Database Mail no existe en SQL Server para Linux: en el Docker de desarrollo solo se verifica la
   estructura de los trabajos; el envio real se prueba en SQL Server para Windows.
-- Las actualizaciones del instalador no tocan los trabajos ni preguntan por respaldos. Para
+- Las actualizaciones del instalador no preguntan por respaldos, pero **corrigen** los que dejo una version
+  anterior (completo fijo a las 19:00, copia a Drive que podia borrar el unico completo): cambian el comando
+  y los horarios de los trabajos existentes y reescriben el script de copia con las mismas carpetas y
+  retencion (queda el anterior como `.anterior`). No recrean trabajos ni la tarea programada. Si algo no se
+  puede corregir, la actualizacion termina igual y muestra un aviso. `scripts/diagnostico_respaldos.sql`
+  (solo lectura) muestra el estado.
+- Para
   configurarlos en un servidor ya instalado, o recrearlos (el comando borra y vuelve a crear los
   tres trabajos), ejecutar `Nexo-Herramientas.exe respaldos --entrada datos.json --salida r.txt`
   con el JSON de `ConfigurarRespaldos` en `packaging/instalador.iss`.

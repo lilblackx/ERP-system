@@ -642,7 +642,103 @@ def cmd_actualizar(datos: dict) -> str:
         raise ErrorInstalacion(_traducir_error(exc)) from exc
     finally:
         motor.dispose()
-    return "Base de datos actualizada."
+    mensajes = ["Base de datos actualizada.", *_reparar_respaldos(datos, config, destino.parent)]
+    return " ".join(mensajes)
+
+
+def _reparar_respaldos(datos: dict, config: dict[str, str], directorio_datos: Path) -> list[str]:
+    """Corrige los respaldos que dejo una version anterior, al actualizar y sin volver a preguntar nada: el completo
+    fijo a las 19:00 (con el servidor apagado a esa hora no se hacia) y la copia a Drive (borraba el unico completo).
+    Un fallo aca no invalida la actualizacion, que ya aplico las migraciones: devuelve el aviso a mostrar."""
+    mensajes: list[str] = []
+    for reparar in (
+        lambda: _reparar_copia_drive(directorio_datos),
+        lambda: _reparar_trabajos_respaldo(datos, config),
+    ):
+        try:
+            hecho = reparar()
+        except Exception as exc:
+            hecho = (
+                f"AVISO: no se pudieron corregir los respaldos automaticos ({_traducir_error(exc)}). Revise los "
+                "trabajos en SSMS > SQL Server Agent."
+            )
+        if hecho:
+            mensajes.append(hecho)
+    return mensajes
+
+
+def _reparar_copia_drive(directorio_datos: Path) -> str:
+    """Reescribe el script de copia con las mismas carpetas y retencion. La tarea programada no se toca: corre con
+    la sesion del usuario que configuro Drive, que puede no ser quien ejecuta la actualizacion."""
+    script = directorio_datos / SCRIPT_COPIA_DRIVE
+    if not script.exists():
+        return ""
+    actual = script.read_text(encoding="utf-8-sig")
+    valores = {
+        nombre: re.search(rf"^\${nombre} = {patron}\s*$", actual, re.MULTILINE)
+        for nombre, patron in (("origen", "'(.+)'"), ("destino", "'(.+)'"), ("dias", r"(\d+)"))
+    }
+    if not all(valores.values()):
+        return f"AVISO: {script} no tiene el formato esperado y no se corrigio."
+    nuevo = _texto_copia_drive(valores["origen"][1], valores["destino"][1], int(valores["dias"][1]))
+    if nuevo == actual:
+        return ""
+    script.with_name(script.name + ".anterior").write_text(actual, encoding="utf-8-sig")
+    script.write_text(nuevo, encoding="utf-8-sig")
+    return "Copia de respaldos a Google Drive corregida."
+
+
+def _reparar_trabajos_respaldo(datos: dict, config: dict[str, str]) -> str:
+    """Cambia el comando y el horario de los trabajos que ya existen, sin recrearlos: se conservan el paso de alerta
+    por correo, la limpieza con sus dias de retencion y si estaban habilitados."""
+    base = config["DB_NAME"]
+    motor = _motor(
+        config["DB_SERVER"],
+        "master",
+        datos.get("usuario_admin", ""),
+        datos.get("clave_admin", ""),
+        bool(datos.get("windows_auth")),
+    )
+    try:
+        with motor.connect() as c:
+            comando = c.execute(
+                text(
+                    "SELECT t.command FROM msdb.dbo.sysjobs j JOIN msdb.dbo.sysjobsteps t "
+                    "ON t.job_id = j.job_id AND t.step_id = 1 WHERE j.name = :nombre"
+                ),
+                {"nombre": TRABAJO_COMPLETO},
+            ).scalar()
+        if comando is None:
+            return ""  # este servidor no tiene respaldos automaticos configurados
+        carpeta = re.search(rf"NVARCHAR\(500\) = N'([^']+?)[\\/]{re.escape(base)}_FULL_", comando)
+        if carpeta is None:
+            return (
+                f"AVISO: el trabajo '{TRABAJO_COMPLETO}' no respalda la base '{base}' como lo crea el instalador y "
+                "no se modifico."
+            )
+        sentencias: list[tuple[str, tuple]] = [
+            (
+                "EXEC msdb.dbo.sp_update_jobstep @job_name = ?, @step_id = 1, @command = ?",
+                (TRABAJO_COMPLETO, _comando_respaldo_completo_pendiente(base, carpeta[1])),
+            )
+        ]
+        for trabajo, horario in (
+            (TRABAJO_COMPLETO, HORARIO_COMPLETO),
+            (TRABAJO_MANTENIMIENTO, HORARIO_MANTENIMIENTO),
+        ):
+            campos = ", ".join(f"@{k} = {v}" for k, v in horario.items())
+            sentencias.append(
+                (
+                    "DECLARE @h INT = (SELECT TOP 1 js.schedule_id FROM msdb.dbo.sysjobschedules js "
+                    "JOIN msdb.dbo.sysjobs j ON j.job_id = js.job_id WHERE j.name = ?);\n"
+                    f"IF @h IS NOT NULL EXEC msdb.dbo.sp_update_schedule @schedule_id = @h, {campos};",
+                    (trabajo,),
+                )
+            )
+        _ejecutar_con_parametros(motor, sentencias)
+    finally:
+        motor.dispose()
+    return "Respaldos automaticos corregidos: el completo ya no depende de que el servidor este activo a las 7 pm."
 
 
 # ── Respaldos automaticos (trabajos de SQL Server Agent + copia a Google Drive) ──────
@@ -658,6 +754,27 @@ TRABAJO_MANTENIMIENTO = "Nexo ERP - Mantenimiento semanal"
 TAREA_COPIA_DRIVE = "Nexo ERP - Copia de respaldos a Google Drive"
 CARPETA_RESPALDOS_DEFECTO = r"C:\Respaldos\Nexo"
 DIAS_RETENCION_DEFECTO = 3  # vale para los respaldos completos y los de log, en local y en Drive
+HORA_RESPALDO_CIERRE = 17  # desde esta hora corresponde un segundo respaldo completo del dia
+SCRIPT_COPIA_DRIVE = "copiar_respaldos_drive.ps1"
+# Horarios de los trabajos (parametros de sp_add_jobschedule / sp_update_schedule). Los usan la instalacion nueva y
+# la reparacion que hace la actualizacion.
+# El completo revisa cada hora si falta el respaldo que corresponde.
+HORARIO_COMPLETO = {
+    "freq_type": 4,
+    "freq_interval": 1,
+    "freq_subday_type": 8,
+    "freq_subday_interval": 1,
+    "active_start_time": 0,
+    "active_end_time": 235959,
+}
+# Sabado al mediodia (freq_interval 64): de madrugada o en domingo el servidor esta apagado.
+HORARIO_MANTENIMIENTO = {
+    "freq_type": 8,
+    "freq_interval": 64,
+    "freq_recurrence_factor": 1,
+    "freq_subday_type": 1,
+    "active_start_time": 120000,
+}
 _RUTA_RE = re.compile(r"""^(?:[A-Za-z]:[\\/]|\\\\|/)[^'"<>|*?;\r\n]+$""")
 _EDICION_EXPRESS = 4  # SERVERPROPERTY('EngineEdition'): Express no incluye SQL Server Agent
 PERFIL_CORREO = "Nexo ERP - Alertas"
@@ -780,6 +897,28 @@ def _comando_respaldo(base: str, carpeta: str, tipo: str) -> str:
         f"DECLARE @f NVARCHAR(500) = N'{carpeta}{separador}{base}_{etiqueta}_' "
         f"+ FORMAT(GETDATE(), 'yyyyMMdd_HHmmss') + N'.{extension}';\n"
         f"BACKUP {objeto} [{base}] TO DISK = @f WITH COMPRESSION, CHECKSUM, INIT;"
+    )
+
+
+def _comando_respaldo_completo_pendiente(base: str, carpeta: str) -> str:
+    """Respaldo completo SOLO si falta el que corresponde: uno al empezar el dia y otro desde las
+    HORA_RESPALDO_CIERRE. El trabajo corre cada hora, asi que un equipo apagado o suspendido a la hora prevista
+    lo hace en cuanto vuelve. Antes era un unico horario fijo (19:00) que SQL Agent no recupera: con el servidor
+    apagado a esa hora pasaban dias sin ningun respaldo completo. Solo cuentan los completos guardados en
+    `carpeta`: uno manual hecho en otro lugar no cubre al automatico."""
+    separador = "/" if "/" in carpeta and "\\" not in carpeta else "\\"
+    prefijo = f"{carpeta}{separador}{base}_FULL_"
+    return (
+        "DECLARE @desde DATETIME = CAST(CAST(GETDATE() AS DATE) AS DATETIME);\n"
+        f"IF DATEPART(HOUR, GETDATE()) >= {HORA_RESPALDO_CIERRE} "
+        f"SET @desde = DATEADD(HOUR, {HORA_RESPALDO_CIERRE}, @desde);\n"
+        "IF NOT EXISTS (\n"
+        "SELECT 1 FROM msdb.dbo.backupset s "
+        "JOIN msdb.dbo.backupmediafamily m ON m.media_set_id = s.media_set_id\n"
+        f"WHERE s.database_name = N'{base}' AND s.type = 'D' AND s.is_copy_only = 0 "
+        "AND s.backup_start_date >= @desde\n"
+        f"AND CHARINDEX(N'{prefijo}', m.physical_device_name) = 1)\n"
+        "BEGIN\n" + _comando_respaldo(base, carpeta, "full") + "\nEND"
     )
 
 
@@ -932,7 +1071,7 @@ def _comando_correo_prueba(destinatarios: str, base: str, carpeta: str, dias: in
             ("Servidor", "@@SERVERNAME"),
             ("Base de datos", _lit(base)),
             ("Carpeta de respaldos", _lit(carpeta)),
-            ("Respaldo completo", _lit("Todos los d&iacute;as a las 7:00 pm")),
+            ("Respaldo completo", _lit("Al empezar el d&iacute;a y desde las 5:00 pm")),
             ("Respaldo de log", _lit("Cada 30 minutos")),
             ("Se conservan", _lit(f"{dias} d&iacute;as")),
             ("Reciben la alerta", _lit(destinatarios.replace(";", "<br>"))),
@@ -1076,12 +1215,9 @@ def cmd_probar_drive(datos: dict) -> str:
     return _probar_ruta_drive(_ruta_drive_obligatoria(datos))
 
 
-def _programar_copia_drive(carpeta: str, ruta_drive: str, dias: int, directorio_datos: Path) -> str:
-    """Script de PowerShell + tarea programada (cada 30 min, con la sesion del usuario que instala) que copia a
-    `ruta_drive` los respaldos nuevos de `carpeta` y borra de Drive los de mas de `dias` dias."""
-    script = directorio_datos / "copiar_respaldos_drive.ps1"
-    directorio_datos.mkdir(parents=True, exist_ok=True)
-    script.write_text(
+def _texto_copia_drive(carpeta: str, ruta_drive: str, dias: int) -> str:
+    """Script de PowerShell que copia los respaldos a Drive. El ultimo completo y sus logs nunca caducan."""
+    return (
         "# Generado por el instalador de Nexo ERP. Copia los respaldos a Google Drive para escritorio.\n"
         f"$origen = '{carpeta}'\n"
         f"$destino = '{ruta_drive}'\n"
@@ -1094,22 +1230,46 @@ def _programar_copia_drive(carpeta: str, ruta_drive: str, dias: int, directorio_
         "$ext = '.bak', '.trn'\n"
         "# Se omiten los archivos de los ultimos 2 minutos: SQL Server puede seguir escribiendolos.\n"
         "$limite = (Get-Date).AddMinutes(-2)\n"
+        "$corte = (Get-Date).AddDays(-$dias)\n"
+        "# El ultimo respaldo completo y los logs posteriores a el NUNCA caducan, tengan la edad que tengan:\n"
+        "# sin ese completo, los logs no sirven para restaurar.\n"
+        "function Get-UltimoCompleto($carpeta) {\n"
+        "    Get-ChildItem -LiteralPath $carpeta -File | Where-Object { $_.Name -like '*_FULL_*.bak' } |\n"
+        "        Sort-Object LastWriteTime -Descending | Select-Object -First 1\n"
+        "}\n"
+        "function Test-Caducado($archivo, $ultimo) {\n"
+        "    $ultimo -and $archivo.LastWriteTime -lt $corte -and $archivo.LastWriteTime -lt $ultimo.LastWriteTime\n"
+        "}\n"
+        "$ultimoLocal = Get-UltimoCompleto $origen\n"
         "Get-ChildItem -LiteralPath $origen -File |\n"
         "    Where-Object { $ext -contains $_.Extension -and $_.LastWriteTime -lt $limite } |\n"
+        "    Where-Object { -not (Test-Caducado $_ $ultimoLocal) } |\n"
         "    ForEach-Object {\n"
         "        $copia = Join-Path $destino $_.Name\n"
-        "        if (-not (Test-Path -LiteralPath $copia)) {\n"
-        "            try { Copy-Item -LiteralPath $_.FullName -Destination $copia -ErrorAction Stop }\n"
-        "            catch { $fallos++ }\n"
+        "        # Una copia a medias (otro tamano) se repite: no puede pasar por un respaldo bueno.\n"
+        "        if (-not (Test-Path -LiteralPath $copia) -or (Get-Item -LiteralPath $copia).Length -ne $_.Length) {\n"
+        "            try { Copy-Item -LiteralPath $_.FullName -Destination $copia -Force -ErrorAction Stop }\n"
+        "            catch {\n"
+        "                $fallos++\n"
+        "                Remove-Item -LiteralPath $copia -Force -ErrorAction SilentlyContinue\n"
+        "            }\n"
         "        }\n"
         "    }\n"
-        "$corte = (Get-Date).AddDays(-$dias)\n"
+        "# Si hubo fallos no se borra nada en Drive.\n"
+        "if ($fallos -gt 0) { exit 1 }\n"
+        "$ultimoDrive = Get-UltimoCompleto $destino\n"
         "Get-ChildItem -LiteralPath $destino -File |\n"
-        "    Where-Object { $ext -contains $_.Extension -and $_.LastWriteTime -lt $corte } |\n"
+        "    Where-Object { $ext -contains $_.Extension -and (Test-Caducado $_ $ultimoDrive) } |\n"
         "    Remove-Item -Force -ErrorAction SilentlyContinue\n"
-        "if ($fallos -gt 0) { exit 1 }\n",
-        encoding="utf-8-sig",
     )
+
+
+def _programar_copia_drive(carpeta: str, ruta_drive: str, dias: int, directorio_datos: Path) -> str:
+    """Script de PowerShell + tarea programada (cada 30 min, con la sesion del usuario que instala) que copia a
+    `ruta_drive` los respaldos nuevos de `carpeta` y borra de Drive los de mas de `dias` dias."""
+    script = directorio_datos / SCRIPT_COPIA_DRIVE
+    directorio_datos.mkdir(parents=True, exist_ok=True)
+    script.write_text(_texto_copia_drive(carpeta, ruta_drive, dias), encoding="utf-8-sig")
     comando = f'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{script}"'
     argumentos = ["schtasks", "/Create", "/TN", TAREA_COPIA_DRIVE, "/TR", comando, "/SC", "MINUTE", "/MO", "30", "/F"]
     usuario = _usuario_windows()
@@ -1172,12 +1332,13 @@ def cmd_respaldos(datos: dict) -> str:
                 (_comando_respaldo(base, carpeta, "full"), ()),
                 _alta_trabajo(
                     TRABAJO_COMPLETO,
-                    "Respaldo completo diario de la base de Nexo ERP, y borrado de respaldos antiguos.",
+                    "Respaldo completo de la base de Nexo ERP (al empezar el dia y desde las 5 pm; revisa cada "
+                    "hora cual falta), y borrado de respaldos antiguos.",
                     [
-                        ("Respaldo completo", _comando_respaldo(base, carpeta, "full"), "master"),
+                        ("Respaldo completo", _comando_respaldo_completo_pendiente(base, carpeta), "master"),
                         ("Borrar respaldos antiguos", _comando_limpieza(carpeta, dias), "master"),
                     ],
-                    {"freq_type": 4, "freq_interval": 1, "active_start_time": 190000},
+                    HORARIO_COMPLETO,
                     comando_alerta,
                 ),
                 _alta_trabajo(
@@ -1196,12 +1357,12 @@ def cmd_respaldos(datos: dict) -> str:
                 ),
                 _alta_trabajo(
                     TRABAJO_MANTENIMIENTO,
-                    "Verificacion de integridad y actualizacion de estadisticas de la base de Nexo ERP (domingos).",
+                    "Verificacion de integridad y actualizacion de estadisticas de la base de Nexo ERP (sabados).",
                     [
                         ("Verificar integridad", f"DBCC CHECKDB ([{base}]) WITH NO_INFOMSGS;", "master"),
                         ("Actualizar estadisticas", "EXEC sp_updatestats;", base),
                     ],
-                    {"freq_type": 8, "freq_interval": 1, "freq_recurrence_factor": 1, "active_start_time": 30000},
+                    HORARIO_MANTENIMIENTO,
                     comando_alerta,
                 ),
             ],
@@ -1229,7 +1390,7 @@ def cmd_respaldos(datos: dict) -> str:
         if aviso:
             avisos.append(aviso)
     mensajes = [
-        f"Respaldos listos en {carpeta}: completo diario a las 19:00, log cada 30 minutos, "
+        f"Respaldos listos en {carpeta}: completo al empezar el dia y desde las 5 pm, log cada 30 minutos, "
         f"se conservan {dias} dias. Trabajos visibles en SSMS > SQL Server Agent > Trabajos."
     ]
     if alertas_listas:

@@ -555,7 +555,7 @@ begin
   PgClavesApp.Add('Repita la contrasena:', True);
 
   PgRespaldos := CreateInputQueryPage(PgClavesApp.ID, 'Respaldos automaticos',
-    'Respaldo completo todos los dias a las 7:00 pm y del registro de transacciones cada 30 minutos.',
+    'Respaldo completo al empezar el dia y desde las 5 pm; del registro de transacciones cada 30 minutos.',
     { Texto corto a proposito (ver PgServidor): cada linea de mas empuja los campos hacia abajo. }
     'Son trabajos de SQL Server Agent (requiere Standard o superior) y se copian a Google Drive para tenerlos fuera de este equipo. Con Google Drive para escritorio iniciado, indique la carpeta de Drive, por ejemplo G:\Mi unidad\Nexo, y use "Probar carpeta".');
   PgRespaldos.Add('Carpeta local de los respaldos (vacio = no configurar respaldos):', False);
@@ -884,7 +884,13 @@ begin
               '","windows_auth":' + BoolJson(ValAdminSql = '') + ',"config_destino":"' + JsonEscape(ArchivoConfig) + '"}';
       Ok := EjecutarTool('actualizar', Json, Mensaje);
       MensajeConfig := Mensaje;
-      if Ok then InstalarServicioYFirewall;
+      if Ok then
+      begin
+        InstalarServicioYFirewall;
+        Log('actualizar: ' + Mensaje);
+        if Pos('AVISO:', Mensaje) > 0 then
+          SuppressibleMsgBox('Nexo ERP se actualizo, con un aviso:' + #13#10 + #13#10 + Mensaje, mbInformation, MB_OK, IDOK);
+      end;
     end
     else
       Ok := True;
