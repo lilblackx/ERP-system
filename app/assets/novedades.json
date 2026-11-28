@@ -1,6 +1,44 @@
 {
   "entregas": [
     {
+      "version": "1.2.0",
+      "fecha": "2026-11-27",
+      "titulo": "Saldo a favor automático, anticipos de clientes y turnos de caja para cajeros",
+      "cambios": [
+        {
+          "tipo": "nuevo",
+          "destacado": true,
+          "texto": "En toda factura a crédito, también BCV, el saldo a favor se aplica solo y queda registrado de qué nota salió y su fecha.",
+          "modulos": ["facturacion", "clientes", "cuentas_por_cobrar"]
+        },
+        {
+          "tipo": "nuevo",
+          "destacado": true,
+          "texto": "Si el cliente no debe nada, registra su pago con «Abono a Cliente» o «Agregar abono» en su historial: queda a favor.",
+          "modulos": ["cuentas_por_cobrar", "cuentas_por_cobrar_bcv", "clientes"]
+        },
+        {
+          "tipo": "nuevo",
+          "destacado": true,
+          "texto": "Los cajeros abren y cierran su turno, uno por estación y por usuario, y Cajas muestra el equipo y quién hizo cada movimiento.",
+          "modulos": ["cajas"]
+        },
+        {
+          "tipo": "mejorado",
+          "texto": "En Nueva Factura, F1 crea un cliente, Enter agrega el producto y al salir puedes mantener el pedido.",
+          "modulos": ["facturacion"]
+        },
+        {
+          "tipo": "mejorado",
+          "texto": "Todas las computadoras deben tener la misma versión que el servidor: una sin actualizar no podrá entrar."
+        },
+        {
+          "tipo": "general",
+          "texto": "Mejoras de estabilidad y funcionamiento."
+        }
+      ]
+    },
+    {
       "version": "1.1.3",
       "fecha": "2026-11-26",
       "titulo": "Anticipos de clientes, turnos de caja para cajeros y facturación más ágil",
