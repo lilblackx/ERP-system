@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.services.empresa import EmpresaService
+from app.services.notas_credito import describir_aplicacion
 from app.services.permisos import PermisoDenegadoError
 from app.services.ventas import VentaService
 from app.ui.animaciones import liberar_boton, ocupar_boton
@@ -150,6 +151,8 @@ class FacturaDetalleDialog(MixinPermisos, QDialog):
         self.metodo_pago = datos.get("metodo_pago")
         self.pagos = datos.get("pagos", [])
         self.nota_credito = datos.get("nota_credito")
+        self.saldo_a_favor_aplicado = datos.get("saldo_a_favor_aplicado", [])
+        self.saldo_pendiente = datos.get("saldo_pendiente")
         self.session = session
         self.id_usuario = id_usuario
         self.setWindowTitle(f"Factura {self.factura.numero_factura}")
@@ -166,7 +169,8 @@ class FacturaDetalleDialog(MixinPermisos, QDialog):
         if self.factura.monto_vuelto > 0:
             alto_pagos_vuelto += 40
         hay_nota_disponible = self.nota_credito is not None and self.nota_credito.saldo_disponible > 0
-        alto = 580 + alto_pagos_vuelto + (70 if hay_nota_disponible else 0)
+        alto_saldo_favor = 70 + 45 * len(self.saldo_a_favor_aplicado) if self.saldo_a_favor_aplicado else 0
+        alto = 580 + alto_pagos_vuelto + (70 if hay_nota_disponible else 0) + alto_saldo_favor
         ajustar_tamano(self, 720, alto, 720, alto)
         self.setStyleSheet(DIALOG_STYLE)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
@@ -184,6 +188,9 @@ class FacturaDetalleDialog(MixinPermisos, QDialog):
         card_pagos_vuelto = self._make_card_pagos_vuelto()
         if card_pagos_vuelto is not None:
             root.addWidget(card_pagos_vuelto)
+        card_saldo_favor = self._make_card_saldo_a_favor()
+        if card_saldo_favor is not None:
+            root.addWidget(card_saldo_favor)
         card_nota_credito = self._make_card_nota_credito()
         if card_nota_credito is not None:
             root.addWidget(card_nota_credito)
@@ -404,6 +411,35 @@ class FacturaDetalleDialog(MixinPermisos, QDialog):
             lbl_vuelto.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {COLOR_PRIMARY}; padding-top: 4px;")
             layout.addWidget(lbl_vuelto)
 
+        return card
+
+    def _make_card_saldo_a_favor(self) -> QWidget | None:
+        """De qué notas (y desde cuándo) salió el saldo a favor aplicado a esta factura, quién y cuándo lo aplicó."""
+        if not self.saldo_a_favor_aplicado:
+            return None
+
+        card = QWidget()
+        card.setObjectName("SectionCard")
+        aplicar_sombra(card)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(16, 12, 16, 14)
+        layout.setSpacing(6)
+
+        titulo = QLabel("SALDO A FAVOR APLICADO")
+        titulo.setProperty("class", "SectionTitle")
+        layout.addWidget(titulo)
+
+        for aplicacion in self.saldo_a_favor_aplicado:
+            quien = aplicacion["usuario"] or "—"
+            lbl = QLabel(f"{describir_aplicacion(aplicacion)} {aplicacion['fecha']:%d/%m/%Y %H:%M} · {quien}")
+            lbl.setWordWrap(True)
+            lbl.setStyleSheet(f"font-size: 12px; color: {COLOR_TEXT_DARK};")
+            layout.addWidget(lbl)
+
+        if self.factura.estado_factura != "ANULADA" and self.saldo_pendiente is not None:
+            lbl_pendiente = QLabel(f"Saldo pendiente de esta factura hoy: ${float(self.saldo_pendiente):,.2f}")
+            lbl_pendiente.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {COLOR_PRIMARY};")
+            layout.addWidget(lbl_pendiente)
         return card
 
     def _make_card_nota_credito(self) -> QWidget | None:

@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.models import (
+    AplicacionNotaCreditoProveedor,
     Caja,
     Compra,
     CompraDetalle,
@@ -419,9 +420,30 @@ class CompraService:
         if compra.estado_compra == "ANULADA":
             raise ValueError("La compra ya esta anulada")
 
-        cxp = session.query(CuentaPorPagar).filter(CuentaPorPagar.id_compra == id_compra).first()
+        # Bloqueada antes de sumar lo abonado: un pago o una nota aplicada a la vez tiene que esperar, o quedaria
+        # fuera de lo que el proveedor nos debe.
+        cxp = (
+            session.execute(
+                select(CuentaPorPagar)
+                .where(CuentaPorPagar.id_compra == id_compra)
+                .with_hint(CuentaPorPagar, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
+                .execution_options(populate_existing=True)
+            )
+            .scalars()
+            .first()
+        )
         monto_pagado = Decimal("0.00")
+        notas_repuestas: list[dict] = []
+        tiene_aplicaciones = False  # hay constancias que referencian la cuenta: no se borra
         if cxp is not None:
+            tiene_aplicaciones = (
+                session.query(AplicacionNotaCreditoProveedor.id_aplicacion)
+                .filter(AplicacionNotaCreditoProveedor.id_cuenta_por_pagar == cxp.id_cuenta)
+                .first()
+                is not None
+            )
+            # El saldo a favor aplicado NO genera otra nota: vuelve a la nota de la que salio.
+            notas_repuestas = NotaCreditoService._revertir_aplicaciones_proveedor(session, cxp.id_cuenta, id_usuario)
             monto_pagado = (
                 session.query(func.coalesce(func.sum(PagoProveedor.monto), 0))
                 .filter(PagoProveedor.id_cuenta_por_pagar == cxp.id_cuenta)
@@ -445,7 +467,7 @@ class CompraService:
 
         session.query(CompraDetalle).filter(CompraDetalle.id_compra == id_compra).delete(synchronize_session=False)
         if cxp is not None:
-            if monto_pagado > 0:
+            if monto_pagado > 0 or tiene_aplicaciones:
                 cxp.estado = "anulada"
                 cxp.saldo_pendiente = Decimal("0.00")
             else:
@@ -498,6 +520,10 @@ class CompraService:
                 "numero_compra": compra.numero_compra,
                 "motivo": motivo,
                 "nota_credito_generada": (str(monto_pagado) if monto_pagado > 0 else None),
+                "saldo_a_favor_repuesto": (
+                    [{"id_nota_credito": r["id_nota_credito"], "monto": str(r["monto"])} for r in notas_repuestas]
+                    or None
+                ),
             },
         )
         return compra

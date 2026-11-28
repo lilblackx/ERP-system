@@ -35,7 +35,6 @@ from sqlalchemy import Date, case, cast, exists, func, literal, literal_column, 
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.models import (
-    AplicacionNotaCreditoCliente,
     AplicacionNotaCreditoProveedor,
     Auditoria,
     BancoMovimiento,
@@ -72,6 +71,8 @@ from app.db.models import (
     Vendedor,
 )
 from app.services.alcance_vendedor import exigir_sin_alcance, vendedor_efectivo
+from app.services.notas_credito import consultar_aplicaciones_cliente as _aplicaciones_nc_cliente
+from app.services.notas_credito import describir_aplicacion, describir_origen_nota
 from app.services.otros_movimientos import ESTADOS_CXC_OTRO
 from app.services.paginacion import paginar
 from app.services.permisos import require_permiso
@@ -156,79 +157,28 @@ def _bucket_aging(dias_vencido: int) -> str:
     return "90+"
 
 
-def _aplicaciones_nc_cliente(
-    session: Session,
-    desde: datetime | None = None,
-    hasta: datetime | None = None,
-    ids_factura: Iterable[int] | None = None,
-) -> list[dict]:
-    """Aplicaciones de notas de credito de cliente a facturas (NotaCreditoService.aplicar_nota_credito_cliente), de la
-    tabla `aplicaciones_nota_credito_cliente` (migrations/0100): esa operacion baja el saldo de la cuenta por cobrar sin
-    crear un pago, y la fila es su constancia, escrita en la misma transaccion. Cada aplicacion trae `fecha`,
-    `numero_nota_credito`, `id_factura` (la destino) y `monto`, de la mas antigua a la mas reciente.
-
-    Con `ids_factura` solo se traen las dirigidas a esas facturas, por lotes: SQL Server limita los parametros de una
-    consulta."""
-    consulta = (
-        session.query(
-            AplicacionNotaCreditoCliente.fecha_aplicacion,
-            NotaCreditoCliente.id_nota_credito,
-            NotaCreditoCliente.numero_nota_credito,
-            NotaCreditoCliente.fecha_pago_origen,
-            CuentaPorCobrar.id_factura,
-            AplicacionNotaCreditoCliente.monto,
-        )
-        .join(NotaCreditoCliente, NotaCreditoCliente.id_nota_credito == AplicacionNotaCreditoCliente.id_nota_credito)
-        .join(
-            CuentaPorCobrar,
-            CuentaPorCobrar.id_cuenta_por_cobrar == AplicacionNotaCreditoCliente.id_cuenta_por_cobrar,
-        )
-    )
-    if desde is not None:
-        consulta = consulta.filter(AplicacionNotaCreditoCliente.fecha_aplicacion >= desde)
-    if hasta is not None:
-        consulta = consulta.filter(AplicacionNotaCreditoCliente.fecha_aplicacion <= hasta)
-
-    if ids_factura is None:
-        filas = consulta.all()
-    else:
-        ids = sorted(set(ids_factura))
-        filas = []
-        for inicio in range(0, len(ids), _TAMANO_LOTE_IN):
-            filas.extend(consulta.filter(CuentaPorCobrar.id_factura.in_(ids[inicio : inicio + _TAMANO_LOTE_IN])).all())
-
-    filas.sort(key=lambda fila: fila.fecha_aplicacion)
-    return [
-        {
-            "fecha": fila.fecha_aplicacion,
-            "id_nota_credito": fila.id_nota_credito,
-            "numero_nota_credito": fila.numero_nota_credito,
-            # fecha_pago del abono que dejo la nota como excedente (None en las demas).
-            "fecha_pago_origen": fila.fecha_pago_origen,
-            "id_factura": fila.id_factura,
-            "monto": fila.monto,
-        }
-        for fila in filas
-    ]
-
-
 def _aplicaciones_nc_proveedor(
     session: Session,
     desde: datetime | None = None,
     hasta: datetime | None = None,
     ids_cuenta: Iterable[int] | None = None,
+    incluir_revertidas: bool = False,
 ) -> list[dict]:
     """Aplicaciones de notas de credito de proveedor a cuentas por pagar
     (NotaCreditoService.aplicar_nota_credito_proveedor), de la tabla `aplicaciones_nota_credito_proveedor`
     (migrations/0101): espejo de `_aplicaciones_nc_cliente`. Cada aplicacion trae `fecha`, `id_nota_credito` (la nota de
     proveedor no tiene numero propio), `id_cuenta` (la cuenta por pagar destino) y `monto`, de la mas antigua a la mas
-    reciente. Con `ids_cuenta` solo se traen las dirigidas a esas cuentas, por lotes."""
+    reciente. Con `ids_cuenta` solo se traen las dirigidas a esas cuentas, por lotes. Las revertidas (compra anulada,
+    migrations/0110) no mueven saldos: solo se piden, con `incluir_revertidas`, para mostrarlas como constancia."""
     consulta = session.query(
         AplicacionNotaCreditoProveedor.fecha_aplicacion,
         AplicacionNotaCreditoProveedor.id_nota_credito,
         AplicacionNotaCreditoProveedor.id_cuenta_por_pagar,
         AplicacionNotaCreditoProveedor.monto,
+        AplicacionNotaCreditoProveedor.fecha_reversion,
     )
+    if not incluir_revertidas:
+        consulta = consulta.filter(AplicacionNotaCreditoProveedor.fecha_reversion.is_(None))
     if desde is not None:
         consulta = consulta.filter(AplicacionNotaCreditoProveedor.fecha_aplicacion >= desde)
     if hasta is not None:
@@ -250,6 +200,7 @@ def _aplicaciones_nc_proveedor(
             "id_nota_credito": fila.id_nota_credito,
             "id_cuenta": fila.id_cuenta_por_pagar,
             "monto": fila.monto,
+            "fecha_reversion": fila.fecha_reversion,
         }
         for fila in filas
     ]
@@ -388,9 +339,23 @@ def _nc_aplicadas_despues_del_corte(session: Session, fecha_corte: date) -> dict
         return None
     por_factura: dict[int, Decimal] = {}
     for aplicacion in _aplicaciones_nc_cliente(session, desde=datetime.combine(fecha_corte, time.max)):
+        if aplicacion["id_cuenta_bcv"] is not None:  # bajo la cuenta BCV: se suma alla (_nc_bcv_despues_del_corte)
+            continue
         id_factura = aplicacion["id_factura"]
         por_factura[id_factura] = por_factura.get(id_factura, Decimal("0.00")) + aplicacion["monto"]
     return por_factura
+
+
+def _nc_bcv_despues_del_corte(session: Session, fecha_corte: date) -> dict[int, Decimal] | None:
+    """Saldo a favor aplicado DESPUES de `fecha_corte` a cada cuenta BCV (por id de cuenta BCV)."""
+    if fecha_corte >= date.today():
+        return None
+    por_cuenta: dict[int, Decimal] = {}
+    for aplicacion in _aplicaciones_nc_cliente(session, desde=datetime.combine(fecha_corte, time.max)):
+        id_cuenta = aplicacion["id_cuenta_bcv"]
+        if id_cuenta is not None:
+            por_cuenta[id_cuenta] = por_cuenta.get(id_cuenta, Decimal("0.00")) + aplicacion["monto"]
+    return por_cuenta
 
 
 def _conciliado_despues_del_corte(session: Session, fecha_corte: date) -> dict[int, Decimal] | None:
@@ -534,6 +499,7 @@ class ReporteService:
             ESTADOS_CXC_BCV_ABIERTOS,
             fecha_corte,
             _ORDEN_AGING_CXC_BCV[orden],
+            abonos_posteriores_por_cuenta=_nc_bcv_despues_del_corte(session, fecha_corte),
         )
 
         filas = []
@@ -2399,7 +2365,7 @@ class ReporteService:
             .all()
         )
         ids_facturas_cliente = {c.id_factura for c in cuentas}
-        aplicaciones_nc = _aplicaciones_nc_cliente(session, ids_factura=ids_facturas_cliente)
+        aplicaciones_nc = _aplicaciones_nc_cliente(session, ids_factura=ids_facturas_cliente, incluir_revertidas=True)
         ids_facturas_bcv = {c.id_factura for c in cuentas_bcv}
         # Notas de credito del cliente. Las vinculadas a un abono (fecha_pago_origen,
         # migrations/0105) son el excedente de un pago: ese dinero ya se muestra dentro
@@ -2407,7 +2373,12 @@ class ReporteService:
         # cuentan sus aplicaciones (saldaria el credito dos veces). Las demas (anulacion,
         # devoluciones, abonos historicos anteriores a la migracion) si son fila propia:
         # son credito que el cliente puede usar y el saldo corrido debe mostrarlo.
-        notas_cliente = session.query(NotaCreditoCliente).filter(NotaCreditoCliente.id_cliente == id_cliente).all()
+        notas_cliente = (
+            session.query(NotaCreditoCliente)
+            .options(joinedload(NotaCreditoCliente.factura_origen))
+            .filter(NotaCreditoCliente.id_cliente == id_cliente)
+            .all()
+        )
         # Devoluciones del saldo a favor (migrations/0106): son una SALIDA real de dinero
         # (egreso en caja/banco) y en la relacion aparecen como un cargo del cliente.
         devoluciones_nc = (
@@ -2466,9 +2437,18 @@ class ReporteService:
             conciliado_por_cuenta[c.id_cuenta_por_cobrar] = (
                 conciliado_por_cuenta.get(c.id_cuenta_por_cobrar, Decimal("0.00")) + c.monto
             )
+        # Cada aplicacion reconstruye el cargo de la cuenta de la que bajo: la normal (por factura) o la BCV.
         nc_por_factura: dict[int, Decimal] = {}
+        nc_por_cuenta_bcv: dict[int, Decimal] = {}
         for a in aplicaciones_nc:
-            nc_por_factura[a["id_factura"]] = nc_por_factura.get(a["id_factura"], Decimal("0.00")) + a["monto"]
+            if a["fecha_reversion"] is not None:
+                continue
+            destino, clave = (
+                (nc_por_factura, a["id_factura"])
+                if a["id_cuenta_bcv"] is None
+                else (nc_por_cuenta_bcv, a["id_cuenta_bcv"])
+            )
+            destino[clave] = destino.get(clave, Decimal("0.00")) + a["monto"]
 
         eventos = []
         for cuenta in cuentas:
@@ -2505,7 +2485,9 @@ class ReporteService:
                     "tipo": "Factura",
                     "id_factura": cuenta.id_factura,
                     "referencia": f"{cuenta.factura.numero_factura} (BCV)" + (" (anulada)" if anulada else ""),
-                    "cargo": cuenta.saldo_pendiente + pagos_de_cuenta,
+                    "cargo": cuenta.saldo_pendiente
+                    + pagos_de_cuenta
+                    + nc_por_cuenta_bcv.get(cuenta.id_cuenta_por_cobrar, Decimal("0.00")),
                     "abono": Decimal("0.00"),
                     "descripcion": (
                         _DESCRIPCION_FACTURA_ANULADA
@@ -2533,6 +2515,8 @@ class ReporteService:
                 }
             )
         for aplicacion in aplicaciones_nc:
+            revertida = aplicacion["fecha_reversion"] is not None  # solo constancia: no mueve el saldo
+            ya_en_abono = not revertida and aplicacion["fecha_pago_origen"] in fechas_con_pago
             # Si la fila de un abono de ESTE reporte ya incluye el dinero de la nota, su
             # aplicacion queda solo como constancia para no contarlo dos veces. Si no hay
             # tal fila (anticipo de un cliente sin deuda, que no genera lineas de pago, o
@@ -2545,10 +2529,8 @@ class ReporteService:
                     "id_factura": aplicacion["id_factura"],
                     "referencia": aplicacion["numero_nota_credito"],
                     "cargo": Decimal("0.00"),
-                    "abono": (
-                        Decimal("0.00") if aplicacion["fecha_pago_origen"] in fechas_con_pago else aplicacion["monto"]
-                    ),
-                    "descripcion": "",
+                    "abono": Decimal("0.00") if revertida or ya_en_abono else aplicacion["monto"],
+                    "descripcion": describir_aplicacion(aplicacion, ya_en_abono=ya_en_abono),
                 }
             )
         # Las notas a favor no vinculadas a un pago SI bajan el saldo: son credito del
@@ -2563,6 +2545,13 @@ class ReporteService:
                 descripcion = f"Saldo a favor ${nota.saldo_disponible:,.2f}"
             else:
                 descripcion = "Nota de crédito"
+            if nota.monto != nota.saldo_disponible:
+                # La fila baja a medida que la nota se usa: se deja a la vista por cuanto nacio.
+                descripcion += f" (nota por ${nota.monto:,.2f})"
+            if nota.fecha_pago_origen is not None:
+                descripcion += f" - {describir_origen_nota(nota.fecha_pago_origen, None, None)}"
+            elif nota.factura_origen is not None:
+                descripcion += f" - {describir_origen_nota(None, nota.factura_origen.numero_factura, None)}"
             if motivo:
                 descripcion += f" - {motivo}"
             eventos.append(
@@ -2801,6 +2790,7 @@ class ReporteService:
             ESTADOS_CXC_BCV_ABIERTOS,
             fecha_corte,
             CuentaPorCobrarBCV.fecha_vencimiento,
+            abonos_posteriores_por_cuenta=_nc_bcv_despues_del_corte(session, fecha_corte),
         )
 
         por_cliente: dict[int | None, dict] = {}
@@ -3181,9 +3171,13 @@ class ReporteService:
             )
         # Notas de credito de proveedor aplicadas: bajan el saldo de la cuenta sin ser un pago (como en el estado de
         # cuenta del cliente), asi que el cargo original las suma y cada una sale como un abono.
-        aplicaciones_nc = _aplicaciones_nc_proveedor(session, ids_cuenta={c.id_cuenta for c in cuentas})
+        aplicaciones_nc = _aplicaciones_nc_proveedor(
+            session, ids_cuenta={c.id_cuenta for c in cuentas}, incluir_revertidas=True
+        )
         nc_por_cuenta: dict[int, Decimal] = {}
         for aplicacion in aplicaciones_nc:
+            if aplicacion["fecha_reversion"] is not None:
+                continue
             nc_por_cuenta[aplicacion["id_cuenta"]] = (
                 nc_por_cuenta.get(aplicacion["id_cuenta"], Decimal("0.00")) + aplicacion["monto"]
             )
@@ -3212,13 +3206,17 @@ class ReporteService:
                 }
             )
         for aplicacion in aplicaciones_nc:
+            referencia = f"NC proveedor #{aplicacion['id_nota_credito']}"
+            revertida = aplicacion["fecha_reversion"]
+            if revertida is not None:  # solo constancia: el monto ya volvio a la nota
+                referencia += f" (${aplicacion['monto']:,.2f} devuelto a la nota el {revertida:%d/%m/%Y})"
             eventos.append(
                 {
                     "fecha": aplicacion["fecha"],
                     "tipo": "Nota de crédito",
-                    "referencia": f"NC proveedor #{aplicacion['id_nota_credito']}",
+                    "referencia": referencia,
                     "cargo": Decimal("0.00"),
-                    "abono": aplicacion["monto"],
+                    "abono": Decimal("0.00") if revertida is not None else aplicacion["monto"],
                 }
             )
         eventos.sort(key=lambda e: e["fecha"])

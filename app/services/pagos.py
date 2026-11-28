@@ -42,6 +42,19 @@ logger = logging.getLogger(__name__)
 # error (ValueError) que el resto de los servicios.
 
 
+def _fila_cliente_cxc(cliente: Cliente) -> dict:
+    return {
+        "id_cliente": cliente.id_cliente,
+        "cliente": cliente,
+        "saldo_total": Decimal("0.00"),
+        "saldo_favor": Decimal("0.00"),
+        "saldo_vencido": Decimal("0.00"),
+        "cuentas": [],
+        "fecha_vencimiento_mas_antigua": None,
+        "fecha_emision_mas_antigua_pendiente": None,
+    }
+
+
 class PagoService:
     @staticmethod
     def _aplicar_pago_cobro(
@@ -841,16 +854,10 @@ class PagoService:
         elif estado:
             query = query.filter(CuentaPorCobrar.estado == estado)
         elif not id_cliente:
-            # Sin filtro de estado, las cuentas ya pagadas y sin saldo a favor no aportan nada al listado: no suman
-            # al saldo, no cambian el estado del cliente (solo cuenta "pagada" si no tiene otra cosa) y un cliente
-            # que solo las tiene se descarta mas abajo. Son la mayor parte del historial, asi que dejarlas fuera de
-            # la consulta evita traer decenas de miles de filas en cada carga.
-            query = query.filter(
-                or_(
-                    CuentaPorCobrar.estado != "pagada",
-                    CuentaPorCobrar.saldo_favor > 0,
-                )
-            )
+            # Sin filtro de estado, las cuentas ya pagadas no aportan nada al listado: no suman al saldo ni cambian el
+            # estado del cliente, y quien solo tiene saldo a favor entra mas abajo por sus notas. Son la mayor parte
+            # del historial, asi que dejarlas fuera evita traer decenas de miles de filas en cada carga.
+            query = query.filter(CuentaPorCobrar.estado != "pagada")
 
         # Una sola consulta con la factura y el cliente (ya estan unidos arriba): sin esto cada cuenta pedia su
         # factura y su cliente por separado (2 consultas por cuenta).
@@ -867,18 +874,7 @@ class PagoService:
                 id_cliente_key = cliente.id_cliente
 
                 if id_cliente_key not in clientes_deuda:
-                    saldo_favor = cuenta.saldo_favor or Decimal("0.00")
-
-                    clientes_deuda[id_cliente_key] = {
-                        "id_cliente": id_cliente_key,
-                        "cliente": cliente,
-                        "saldo_total": Decimal("0.00"),
-                        "saldo_favor": saldo_favor,
-                        "saldo_vencido": Decimal("0.00"),
-                        "cuentas": [],
-                        "fecha_vencimiento_mas_antigua": None,
-                        "fecha_emision_mas_antigua_pendiente": None,
-                    }
+                    clientes_deuda[id_cliente_key] = _fila_cliente_cxc(cliente)
 
                 clientes_deuda[id_cliente_key]["saldo_total"] += cuenta.saldo_pendiente
                 clientes_deuda[id_cliente_key]["cuentas"].append(cuenta)
@@ -890,11 +886,6 @@ class PagoService:
                     and cuenta.estado in ("pendiente", "parcial")
                 ):
                     clientes_deuda[id_cliente_key]["saldo_vencido"] += cuenta.saldo_pendiente
-
-                # Actualizar saldo_favor con el valor más alto encontrado (por si hay inconsistencias)
-                cuenta_saldo_favor = cuenta.saldo_favor or Decimal("0.00")
-                if cuenta_saldo_favor > clientes_deuda[id_cliente_key]["saldo_favor"]:
-                    clientes_deuda[id_cliente_key]["saldo_favor"] = cuenta_saldo_favor
 
                 # Calcular fecha de vencimiento más antigua
                 if cuenta.fecha_vencimiento:
@@ -916,6 +907,21 @@ class PagoService:
                             clientes_deuda[id_cliente_key]["fecha_emision_mas_antigua_pendiente"],
                             fecha_emision,
                         )
+
+        saldos_a_favor = NotaCreditoService.saldos_a_favor_por_cliente(session, [id_cliente] if id_cliente else None)
+        # Sin filtro de estado entran tambien los que no tienen ninguna cuenta a credito abierta y si dinero a favor
+        # (un anticipo, una factura anulada, ventas de contado o BCV): antes no aparecian.
+        sin_cuenta = [] if estado else [c for c in saldos_a_favor if c not in clientes_deuda]
+        for inicio in range(0, len(sin_cuenta), 1000):
+            consulta = session.query(Cliente).filter(Cliente.id_cliente.in_(sin_cuenta[inicio : inicio + 1000]))
+            if id_vendedor:
+                consulta = consulta.filter(Cliente.vendedor_cliente == id_vendedor)
+            if texto:
+                consulta = consulta.filter(contiene(session, Cliente.nombre_razon_social, patron_contiene(texto)))
+            for cliente in consulta.all():
+                clientes_deuda[cliente.id_cliente] = _fila_cliente_cxc(cliente)
+        for clave, datos in clientes_deuda.items():
+            datos["saldo_favor"] = saldos_a_favor.get(clave, Decimal("0.00"))
 
         # Solo clientes con deuda o con saldo a favor, y (opcional) cuyo nombre contenga el texto buscado. Se filtra
         # ANTES de paginar para que `total`, `total_paginas` y las filas de cada pagina coincidan.

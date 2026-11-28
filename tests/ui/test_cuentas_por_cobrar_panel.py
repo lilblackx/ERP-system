@@ -54,7 +54,7 @@ def _crear_sesion() -> MagicMock:
 def _crear_cuenta(saldo=Decimal("1250.75")) -> SimpleNamespace:
     factura = SimpleNamespace(
         numero_factura="F-001",
-        cliente=SimpleNamespace(nombre_razon_social="Cliente Uno"),
+        cliente=SimpleNamespace(id_cliente=1, nombre_razon_social="Cliente Uno"),
     )
     return SimpleNamespace(
         id_cuenta_por_cobrar=1,

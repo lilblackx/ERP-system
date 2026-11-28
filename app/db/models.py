@@ -965,6 +965,15 @@ class AplicacionNotaCreditoCliente(Base):
     monto: Mapped[decimal.Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     fecha_aplicacion: Mapped[datetime.datetime] = mapped_column(DateTime, server_default=func.getdate())
     aplicado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
+    # migrations/0112: si bajo la deuda de una factura BCV, de que cuenta BCV. NULL = de la cuenta normal.
+    id_cuenta_por_cobrar_bcv: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("cuentas_por_cobrar_bcv.id_cuenta_por_cobrar"), nullable=True
+    )
+    # migrations/0109: aplicada sola al facturar a credito, o a mano.
+    automatica: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # Anulada la factura, el monto vuelve a la misma nota y la fila queda como constancia: ya no cuenta en los saldos.
+    fecha_reversion: Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    revertida_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
 
     nota = relationship("NotaCreditoCliente")
     cuenta_por_cobrar = relationship("CuentaPorCobrar")
@@ -1037,6 +1046,9 @@ class AplicacionNotaCreditoProveedor(Base):
     monto: Mapped[decimal.Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     fecha_aplicacion: Mapped[datetime.datetime] = mapped_column(DateTime, server_default=func.getdate())
     aplicado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
+    # migrations/0110: anulada la compra, el monto vuelve a la nota y la fila queda como constancia.
+    fecha_reversion: Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    revertida_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
 
     nota = relationship("NotaCreditoProveedor")
     cuenta_por_pagar = relationship("CuentaPorPagar")

@@ -41,14 +41,15 @@ from app.services.historial_cliente import (
 from app.services.notas_credito import NotaCreditoService
 from app.services.permisos import PermisoDenegadoError
 from app.services.reportes import ReporteService
+from app.services.tasas import TasaService
 from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.aplicar_nota_credito_dialog import AplicarNotaCreditoDialog
-from app.ui.carga_asincrona import CargaAsincronaMixin
+from app.ui.carga_asincrona import CargaAsincronaMixin, sesion_para_dialogo
 from app.ui.devolver_nota_credito_dialog import DevolverNotaCreditoDialog
 from app.ui.factura_detalle_dialog import FacturaDetalleDialog, tarea_cargar_factura
 from app.ui.message_box import MessageBox
 from app.ui.pantalla import ajustar_tamano
-from app.ui.permisos_ui import MixinPermisos
+from app.ui.permisos_ui import MixinPermisos, tiene_permiso
 from app.ui.styles import (
     COLOR_BLUE_LIGHTER,
     COLOR_BORDER,
@@ -608,6 +609,17 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
         btn_detalle.setAutoDefault(False)
         btn_detalle.clicked.connect(self.ver_detalle_factura)
 
+        # Pago de un cliente que no debe nada: queda como saldo a favor. Apagado hasta saber su deuda (ver
+        # _actualizar_boton_abono).
+        self.btn_agregar_abono = QPushButton("Agregar abono")
+        self.btn_agregar_abono.setIcon(qta.icon("fa5s.hand-holding-usd", color=COLOR_SUCCESS))
+        self.btn_agregar_abono.setObjectName("BtnSecondary")
+        self.btn_agregar_abono.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_agregar_abono.setAutoDefault(False)
+        self.btn_agregar_abono.setEnabled(False)
+        self.btn_agregar_abono.clicked.connect(self.agregar_abono)
+        self._puede_cobrar = tiene_permiso(self.session_factory, self.id_usuario, "pagos", "crear")
+
         self.btn_exportar_excel = QPushButton("Exportar Excel")
         self.btn_exportar_excel.setIcon(qta.icon("fa5s.file-excel", color=COLOR_SUCCESS))
         self.btn_exportar_excel.setObjectName("BtnSecondary")
@@ -667,6 +679,8 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
         btn_cerrar.clicked.connect(self.accept)
 
         h.addWidget(btn_detalle)
+        if self._puede_cobrar:
+            h.addWidget(self.btn_agregar_abono)
         if self._puede("crear"):
             h.addWidget(self.btn_aplicar_nota)
         if self._puede("crear"):
@@ -704,6 +718,8 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
         else:
             self.lbl_saldo_pendiente.setStyleSheet(f"color: {COLOR_SUCCESS}; font-size: 16px; font-weight: bold;")
 
+        self._actualizar_boton_abono(saldo_total)
+
         # Saldo total positivo (notas de crédito disponibles)
         saldo_positivo = datos["saldo_positivo"]
         if saldo_positivo > 0:
@@ -713,6 +729,47 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
             self.lbl_saldo_positivo.hide()
 
         self._actualizar_notas_credito(datos["notas"], historial)
+
+    def _actualizar_boton_abono(self, saldo_total) -> None:
+        """Solo sin deuda (contando la BCV). Con facturas pendientes el cobro va por Cuentas por Cobrar: un abono
+        desde aqui no pagaria las BCV y dejaria saldo a favor con la deuda abierta."""
+        sin_deuda = saldo_total <= 0
+        self.btn_agregar_abono.setEnabled(sin_deuda)
+        self.btn_agregar_abono.setToolTip(
+            "Registra un pago de este cliente: queda como saldo a favor."
+            if sin_deuda
+            else "El cliente tiene facturas pendientes: registra el cobro en Cuentas por Cobrar."
+        )
+
+    def agregar_abono(self) -> None:
+        """El mismo dialogo de "Abono a Cliente" de Cuentas por Cobrar: caja o banco, tasa y saldo a favor."""
+        if self._abriendo_dialogo:
+            return
+        # Importado aqui: cuentas_por_cobrar_panel ya importa esta ventana.
+        from app.ui.cuentas_por_cobrar_panel import AbonoGeneralDialog
+
+        self._abriendo_dialogo = True
+        sesion = sesion_para_dialogo(self.session_factory)
+        try:
+            cliente = sesion.get(Cliente, self.id_cliente)
+            try:
+                tasa = TasaService.obtener_tasa_actual(sesion, id_usuario=self.id_usuario)
+            except PermisoDenegadoError:
+                tasa = None  # solo sirve para proponer la tasa y mostrar bolivares
+            paralelo = float(tasa["tasa_paralelo"]) if tasa and tasa["tasa_paralelo"] else None
+            dialogo = AbonoGeneralDialog(sesion, cliente, self.id_usuario, tasa_bcv=paralelo, parent=self)
+            if dialogo.exec() and dialogo.abono_aplicado is not None:
+                self.cargar_historial()
+                if self._vista == VISTA_ESTADO_CUENTA:
+                    self._cargar_estado_cuenta()
+        except PermisoDenegadoError:
+            MessageBox.warning(self, "Sin permiso", "No tienes permiso para registrar cobros.")
+        except Exception:
+            logger.exception("Fallo al agregar un abono desde el historial del cliente")
+            MessageBox.critical(self, "Error", "No se pudo registrar el abono.")
+        finally:
+            sesion.close()
+            self._abriendo_dialogo = False
 
     def _on_vista_cambiada(self) -> None:
         self._vista = self.vista_combo.currentData() or VISTA_FACTURAS

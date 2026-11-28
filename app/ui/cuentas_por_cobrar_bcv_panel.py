@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, object_session
 
 from app.db.models import Cliente, CuentaPorCobrarBCV, FacturaVenta, Usuario
 from app.services.db_utils import reintentar_en_deadlock
@@ -38,6 +38,7 @@ from app.services.moneda_cuentas import (
     moneda_para_metodo,
     nombre_moneda,
 )
+from app.services.notas_credito import NotaCreditoService
 from app.services.pagos_bcv import PagoBCVService
 from app.services.permisos import PermisoDenegadoError
 from app.services.tasas import TasaService
@@ -594,6 +595,14 @@ class SeleccionarCuentaBCVDialog(QDialog):
         self._build_ui()
         hacer_desplazable(self)
 
+    def _saldo_a_favor_del_cliente(self) -> Decimal:
+        cuenta = self.cuentas[0] if self.cuentas else None
+        sesion = object_session(cuenta) if cuenta is not None else None
+        if sesion is None or cuenta.factura is None:
+            return Decimal("0.00")
+        id_cliente = cuenta.factura.id_cliente_factura
+        return NotaCreditoService.saldos_a_favor_por_cliente(sesion, [id_cliente]).get(id_cliente, Decimal("0.00"))
+
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 16)
@@ -626,6 +635,10 @@ class SeleccionarCuentaBCVDialog(QDialog):
         self.tabla.setStyleSheet(TABLE_QSS)
         self.tabla.verticalHeader().setDefaultSectionSize(40)
 
+        # El saldo a favor es del cliente (no de cada factura) y sale de sus notas: la columna de la cuenta BCV no la
+        # escribe nadie y aqui se mostraba siempre $0.
+        saldo_favor_cliente = self._saldo_a_favor_del_cliente()
+
         for cuenta in self.cuentas:
             fila = self.tabla.rowCount()
             self.tabla.insertRow(fila)
@@ -648,7 +661,7 @@ class SeleccionarCuentaBCVDialog(QDialog):
             self.tabla.setItem(fila, 2, QTableWidgetItem(saldo_text))
 
             # Saldo a Favor
-            saldo_favor = _as_decimal(cuenta.saldo_favor) if cuenta.saldo_favor else Decimal("0.00")
+            saldo_favor = saldo_favor_cliente
             saldo_favor_text = f"${float(saldo_favor):,.2f}"
             if self.tasa_bcv:
                 tasa_bcv = float(self.tasa_bcv) if not isinstance(self.tasa_bcv, float) else self.tasa_bcv

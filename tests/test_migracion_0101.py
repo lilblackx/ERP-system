@@ -255,6 +255,8 @@ def test_lo_volcado_es_lo_que_ahora_lee_el_reporte(base_pre_0101):
         _evento_viejo(session, admin, {"id_nota_credito": id_nota, "id_cuenta_por_pagar": id_cuenta, "monto": "25.00"})
 
     _aplicar_0101(base_pre_0101)
+    # El codigo actual lee tambien las columnas de reversion (0110) sobre la tabla que crea la 0101.
+    _ejecutar(base_pre_0101, (MIGRATIONS_DIR / "0110_reversion_saldo_a_favor_proveedor.sql").read_text("utf-8"))
 
     with Session(base_pre_0101) as session:
         (aplicacion,) = _aplicaciones_nc_proveedor(session, ids_cuenta=[id_cuenta])

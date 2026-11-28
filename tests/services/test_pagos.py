@@ -12,6 +12,7 @@ from sqlalchemy.exc import ProgrammingError
 
 from app.db.models import BancoMovimiento, CajaMovimiento, PagoCobro, PagoProveedor
 from app.services.compras import CompraService
+from app.services.notas_credito import NotaCreditoService
 from app.services.pagos import PagoService
 from app.services.permisos import PermisoDenegadoError
 from app.services.tesoreria import CajaService
@@ -1329,8 +1330,8 @@ def test_listar_cuentas_por_cobrar_por_cliente_no_trae_las_ya_pagadas_y_usa_poca
         event.remove(motor, "before_cursor_execute", _contar)
 
     assert sorted(f["saldo_total"] for f in resultado["items"]) == [Decimal("100.00"), Decimal("120.00")]
-    # permiso (1) + listado (1): sin una consulta extra por cuenta
-    assert len(consultas) <= 3, consultas
+    # permiso (2) + listado (1) + saldos a favor de las notas (1): fijas, ninguna extra por cuenta
+    assert len(consultas) <= 4, consultas
 
 
 # --- Zelle / Binance: la tasa del abono general es opcional -------------------
@@ -1451,7 +1452,7 @@ def test_abono_general_por_zelle_con_tasa_cero_o_negativa_se_rechaza(db_session)
             )
 
 
-def test_cartera_por_cliente_muestra_el_mayor_saldo_a_favor_de_sus_cuentas(db_session):
+def test_cartera_por_cliente_muestra_el_saldo_a_favor_de_sus_notas_y_no_la_copia_de_las_cuentas(db_session):
     from app.db.models import CuentaPorCobrar
 
     admin = crear_usuario_admin(db_session)
@@ -1468,9 +1469,13 @@ def test_cartera_por_cliente_muestra_el_mayor_saldo_a_favor_de_sus_cuentas(db_se
             condicion_pago="credito",
             items=[{"id_producto": producto.id_producto, "cantidad": 1, "precio_unitario": "10.00"}],
         )
-    cuentas = db_session.query(CuentaPorCobrar).order_by(CuentaPorCobrar.id_cuenta_por_cobrar).all()
-    cuentas[0].saldo_favor = Decimal("3.00")
-    cuentas[1].saldo_favor = Decimal("7.50")
+    primera = db_session.query(CuentaPorCobrar).order_by(CuentaPorCobrar.id_cuenta_por_cobrar).first()
+    # Dos notas posteriores a las facturas (no se aplican solas) y una copia desactualizada en una cuenta.
+    for monto in ("3.00", "4.50"):
+        NotaCreditoService.crear_nota_credito_cliente(
+            db_session, cliente.id_cliente, primera.id_factura, Decimal(monto), "devolucion", admin.id_usuario
+        )
+    primera.saldo_favor = Decimal("99.00")
     db_session.commit()
 
     filas = PagoService.listar_cuentas_por_cobrar_por_cliente(db_session, id_usuario=admin.id_usuario)["items"]

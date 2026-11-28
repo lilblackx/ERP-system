@@ -297,6 +297,13 @@ def test_lo_volcado_es_lo_que_ahora_lee_el_reporte(base_pre_0100):
         )
 
     _aplicar_0100(base_pre_0100)
+    # El codigo actual lee tambien las columnas de trazabilidad (0109) sobre la tabla que crea la 0100.
+    with base_pre_0100.connect() as connection:
+        _ejecutar_batches(connection, (MIGRATIONS_DIR / "0109_trazabilidad_saldo_a_favor.sql").read_text("utf-8"))
+        # Y la columna de la cuenta BCV (0112). Solo su primer lote: el segundo sube un nivel que aqui aun no existe.
+        sql_0112 = (MIGRATIONS_DIR / "0112_saldo_a_favor_en_facturas_bcv.sql").read_text("utf-8")
+        _ejecutar_batches(connection, sql_0112.split("\nGO")[0])
+        connection.commit()
 
     with Session(base_pre_0100) as session:
         (aplicacion,) = _aplicaciones_nc_cliente(session, ids_factura=[id_destino])

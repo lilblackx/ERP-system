@@ -50,6 +50,7 @@ from app.services.moneda_cuentas import (
     moneda_para_metodo,
     nombre_moneda,
 )
+from app.services.notas_credito import NotaCreditoService
 from app.services.paginacion import paginar_lista
 from app.services.pagos import PagoService
 from app.services.permisos import PermisoDenegadoError
@@ -259,11 +260,12 @@ class PagoCobroDialog(ConversionBolivaresMixin, QDialog):
         lbl_saldo.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {COLOR_TEXT_MUTED};")
         layout.addWidget(lbl_saldo)
 
-        # Mostrar saldo a favor del cliente (desde la tabla cuentas_por_cobrar)
-        saldo_favor_cuenta = getattr(self.cuenta, "saldo_favor", Decimal("0.00"))
-        if saldo_favor_cuenta is None:
-            saldo_favor_cuenta = Decimal("0.00")
-        if cliente and saldo_favor_cuenta > 0:
+        # Saldo a favor del cliente, sumado de sus notas (la columna de la cuenta es una copia que puede estar en 0).
+        saldo_favor_cuenta = Decimal("0.00")
+        if cliente:
+            saldos = NotaCreditoService.saldos_a_favor_por_cliente(self.session, [cliente.id_cliente])
+            saldo_favor_cuenta = saldos.get(cliente.id_cliente, saldo_favor_cuenta)
+        if saldo_favor_cuenta > 0:
             lbl_saldo_favor = QLabel(f"Saldo a favor: ${float(saldo_favor_cuenta):,.2f}")
             lbl_saldo_favor.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {COLOR_SUCCESS};")
             layout.addWidget(lbl_saldo_favor)
@@ -1022,6 +1024,12 @@ class AbonoGeneralDialog(ConversionBolivaresMixin, QDialog):
             return "No se pudo generar el resumen del abono."
 
         resultado = self.abono_aplicado
+        if not resultado["facturas_actualizadas"] and resultado["es_sobreabono"]:
+            # Cliente sin deuda: "monto aplicado: $0.00" hacia parecer que el pago no habia entrado.
+            return (
+                f"Abono registrado: ${float(resultado['saldo_restante']):,.2f} quedan como saldo a favor del "
+                "cliente.\n\nSe aplicará solo a su próxima factura a crédito."
+            )
         lines = [
             f"Monto total aplicado: ${float(resultado['monto_total_aplicado']):,.2f}",
             f"Facturas actualizadas: {len(resultado['facturas_actualizadas'])}",
@@ -1466,7 +1474,10 @@ def _tarea_detalle_cliente(session, session_factory, id_cliente: int, id_usuario
 
 
 def estado_general_cliente(cuentas: list) -> str:
-    """Estado general de un cliente segun sus cuentas por cobrar: vencida > pendiente > parcial > pagada."""
+    """Estado general de un cliente segun sus cuentas por cobrar: vencida > pendiente > parcial > pagada. Sin cuentas
+    esta en el listado solo por su saldo a favor."""
+    if not cuentas:
+        return "a favor"
     hoy = date.today()
     tiene_vencida = False
     tiene_pendiente = False
@@ -1964,7 +1975,12 @@ class CuentasPorCobrarPanel(CargaAsincronaMixin, ExportacionCompletaMixin, Mixin
         try:
             cuentas = datos["cuentas"]
             if not cuentas:
-                MessageBox.information(self, "Sin detalle", "Este cliente no tiene cuentas por cobrar.")
+                MessageBox.information(
+                    self,
+                    "Sin detalle",
+                    "Este cliente no tiene cuentas por cobrar. Si tiene saldo a favor, en el historial del cliente "
+                    "(panel de Clientes) está cada nota con su fecha y origen.",
+                )
                 return
 
             dialog = DetalleClienteDialog(

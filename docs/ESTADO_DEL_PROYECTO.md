@@ -538,6 +538,39 @@ y escribe correo + contraseña: servidor/puerto/TLS salen del catálogo `PROVEED
   (`Cliente.vendedor_cliente`, no los de otro vendedor ni los sin asignar). Antes cualquier llamada directa lo devolvía
   sin pedir nada. La ventana pasa el usuario también a la exportación a Excel/PDF.
 
+### Saldo a favor automático y anulaciones que devuelven todo (migraciones 0109 y 0110, 2026-11-27)
+
+- **Al facturar a crédito el saldo a favor se aplica solo** (`VentaService.emitir_factura`), la nota más antigua primero,
+  en la misma transacción que la factura y con las notas bloqueadas (`UPDLOCK`). No se aplica a ventas de contado. El
+  límite de crédito solo cuenta lo que queda por pagar.
+- **Facturas BCV (migración 0112):** también se les aplica, automática y manualmente. La deuda baja en la cuenta
+  BCV, en dólares 1 a 1, igual que sus cobros (y que el excedente de un abono BCV, que queda como nota en dólares). La
+  aplicación guarda `id_cuenta_por_cobrar_bcv`: la relación y la antigüedad con corte pasado la reconstruyen en esa
+  cuenta y no en la normal.
+- **Trazabilidad:** cada aplicación guarda nota, cuenta, monto, fecha (la de la factura), quién y `automatica`. El texto
+  único (`describir_aplicacion`: número y **fecha de la nota**, origen, factura, monto, modo) sale en la relación, el
+  historial y el detalle de la factura; el formulario avisa antes de emitir y el aviso final lo detalla, y Auditoría
+  registra un evento por nota. La nota de entrega (PDF/impresa) **no** lo muestra, a pedido del negocio: solo llega
+  hasta «Total a pagar».
+- **Anular devuelve cada cosa a su sitio.** Lo pagado (pagos, pagos BCV y **transferencias conciliadas**) queda como
+  nota de crédito nueva. El saldo a favor aplicado **vuelve a la nota de la que salió** (conserva número y fecha, no se
+  emite otro documento); la aplicación queda con `fecha_reversion`/`revertida_por` y deja de contar. Igual en
+  `anular_compra` con las notas de proveedor. La cuenta anulada se conserva si algo la referencia.
+  Antes: con una nota aplicada la anulación fallaba con un error de clave foránea y, si además había un pago, **lo
+  aplicado se perdía** (en ventas y en compras); con una transferencia conciliada pasaba lo mismo.
+- Las cuentas (también la BCV y la de pagar) se bloquean **antes** de sumar lo abonado, para que un cobro simultáneo
+  no quede fuera de lo que se devuelve.
+- **La sesión no hace autoflush:** en un bucle que modifica y vuelve a leer la misma fila con `populate_existing`, hay
+  que hacer `flush()` en cada vuelta (dos aplicaciones de la misma nota perdían la primera reversión).
+- **El saldo a favor que muestran los paneles sale de las notas** (`saldos_a_favor_por_cliente`), no de las columnas
+  `saldo_favor`: esas copias estaban en 0 para quien tenía anticipo y solo ventas de contado o BCV, y el listado de
+  Cuentas por Cobrar no mostraba a quien solo tenía saldo a favor.
+- **Si agregas algo que mueva dinero o que cuelgue de una cuenta,** súmalo a `tests/services/test_conservacion_del_dinero.py`:
+  secuencias al azar de operaciones que exigen, tras cada paso, que cuentas, notas, relación, historial y panel
+  coincidan con lo comprado menos lo pagado más lo devuelto; incluye una guardia sobre las claves foráneas.
+- Consecuencia a tener presente: si el saldo a favor cubre la factura entera, nace pagada y sus comisiones se liberan,
+  y una factura con comisiones liberadas no se puede anular (misma regla que una venta de contado).
+
 ### Bloqueo de computadoras sin actualizar (migración 0111, 2026-11-27)
 
 - La app se conecta como `NexoERP/<NIVEL_BASE>` (`app/version.py`). Un trigger por tabla de dinero, stock y auditoría

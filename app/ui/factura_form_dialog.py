@@ -95,6 +95,20 @@ logger = logging.getLogger(__name__)
 _ETIQUETAS_METODO = {valor: etiqueta for etiqueta, valor in METODOS_PAGO}
 
 
+def texto_saldo_a_favor_aplicado(aplicado: list[dict] | None, saldo_por_cobrar) -> str:
+    """Lo que se le dice a quien facturó: de qué notas (y desde cuándo) salió el dinero y qué queda por cobrar."""
+    if not aplicado:
+        return ""
+    lineas = ["Se aplicó saldo a favor del cliente:"]
+    for uso in aplicado:
+        resto = uso["saldo_restante_nota"]
+        queda = f"le quedan ${resto:,.2f}" if resto > 0 else "quedó agotada"
+        lineas.append(f"• {uso['descripcion']}: ${uso['monto']:,.2f} ({queda})")
+    if saldo_por_cobrar is not None:
+        lineas.append(f"Queda por cobrar de esta factura: ${saldo_por_cobrar:,.2f}")
+    return "\n".join(lineas)
+
+
 def _tarea_emitir_factura(session: Session, id_usuario: int | None, **datos) -> dict:
     """Corre en el QThread de QueryWorker (ver app/ui/workers.py), con su PROPIA sesion
     (nunca self.session del dialogo -- las sesiones de SQLAlchemy no son thread-safe).
@@ -131,6 +145,9 @@ def _tarea_emitir_factura(session: Session, id_usuario: int | None, **datos) -> 
         "factura": factura,
         "id_factura": factura.id_factura,
         "numero_factura": factura.numero_factura,
+        "aviso_saldo_favor": texto_saldo_a_favor_aplicado(
+            getattr(factura, "saldo_a_favor_aplicado", None), getattr(factura, "saldo_por_cobrar_al_emitir", None)
+        ),
     }
 
 
@@ -330,6 +347,7 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         # (se cerro con el hilo de emision) y no se puede leer de forma segura desde el caller.
         self.id_factura_emitida: int | None = None
         self.numero_factura_emitida: str | None = None
+        self.aviso_saldo_favor = ""
         # Guarda la referencia mientras corre -- si se pierde, Python puede recolectar
         # el QThread a mitad de ejecucion (ver docstring de QueryWorker). El flag bloquea
         # reject()/closeEvent() mientras tanto: sin el, Esc o la X de la ventana podrian
@@ -749,6 +767,16 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         )
         self.lbl_alerta_credito.hide()
         layout.addWidget(self.lbl_alerta_credito)
+
+        # Saldo a favor del cliente: antes de facturar se ve de que notas saldra y cuanto quedara por pagar.
+        self.lbl_saldo_favor = QLabel()
+        self.lbl_saldo_favor.setWordWrap(True)
+        self.lbl_saldo_favor.setStyleSheet(
+            "background-color: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE;"
+            " border-radius: 6px; padding: 6px 10px; font-size: 12px; font-weight: 600;"
+        )
+        self.lbl_saldo_favor.hide()
+        layout.addWidget(self.lbl_saldo_favor)
 
         return card
 
@@ -1409,6 +1437,7 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         es_credito = self.condicion_combo.currentData() == "credito"
         es_contado = self.condicion_combo.currentData() == "contado"
         id_cliente = self.cliente_combo.currentData()
+        self.lbl_saldo_favor.hide()
         if not es_credito or id_cliente is None:
             self.lbl_alerta_credito.hide()
             if es_contado and self.tabs.currentIndex() == self._idx_tab_pagos:
@@ -1435,16 +1464,38 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
             return
 
         total_carrito = self._total_factura_actual()
-        if total_carrito > float(info["disponible"]):
+        saldo_aplicable = self._mostrar_saldo_a_favor(info, total_carrito)
+        if total_carrito - saldo_aplicable > float(info["disponible"]) + 0.005:
+            con_saldo = (
+                f" (${total_carrito - saldo_aplicable:,.2f} después de su saldo a favor)" if saldo_aplicable else ""
+            )
             self.lbl_alerta_credito.setText(
                 f"Este cliente tiene ${float(info['disponible']):,.2f} disponibles de crédito y la "
-                f"factura suma ${total_carrito:,.2f}. No se podrá emitir a crédito."
+                f"factura suma ${total_carrito:,.2f}{con_saldo}. No se podrá emitir a crédito."
             )
             self.lbl_alerta_credito.show()
             self.btn_emitir.setEnabled(False)
         else:
             self.lbl_alerta_credito.hide()
             self.btn_emitir.setEnabled(True)
+
+    def _mostrar_saldo_a_favor(self, info: dict, total_carrito: float) -> float:
+        """Avisa del saldo a favor que se aplicará al emitir y devuelve cuánto de esta factura quedará cubierto."""
+        saldo = float(info.get("saldo_a_favor") or 0)
+        if saldo <= 0:
+            return 0.0
+        notas = "\n".join(f"• {nota['descripcion']}: ${float(nota['saldo']):,.2f}" for nota in info["notas_a_favor"])
+        aplicable = min(saldo, total_carrito)
+        if total_carrito > 0:
+            efecto = (
+                f"Al emitir se aplicará automáticamente ${aplicable:,.2f}, empezando por la nota más antigua. "
+                f"Quedará por pagar ${total_carrito - aplicable:,.2f}."
+            )
+        else:
+            efecto = "Se aplicará automáticamente al emitir, empezando por la nota más antigua."
+        self.lbl_saldo_favor.setText(f"Saldo a favor del cliente: ${saldo:,.2f}. {efecto}\n{notas}")
+        self.lbl_saldo_favor.show()
+        return aplicable
 
     def _pagos_cubren_total(self) -> bool:
         total_pagado = sum(self._convertir_pago_a_usd(pago) for pago in self.pagos)
@@ -2334,6 +2385,7 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
             self.factura_emitida = resultado["factura"]
             self.id_factura_emitida = resultado.get("id_factura")
             self.numero_factura_emitida = resultado.get("numero_factura")
+            self.aviso_saldo_favor = resultado.get("aviso_saldo_favor", "")
             self.accept()
         else:
             MessageBox.warning(self, resultado["titulo"], resultado["mensaje"])

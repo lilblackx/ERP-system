@@ -701,11 +701,10 @@ class FacturacionPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWid
                 # _disparar_impresion_automatica.
                 if id_factura is not None:
                     self._disparar_impresion_automatica(id_factura)
-                MessageBox.information(
-                    self,
-                    "Factura emitida",
-                    f"Factura {numero_factura} emitida con éxito.",
-                )
+                mensaje = f"Factura {numero_factura} emitida con éxito."
+                if dialogo.aviso_saldo_favor:
+                    mensaje += f"\n\n{dialogo.aviso_saldo_favor}"
+                MessageBox.information(self, "Factura emitida", mensaje)
         except PermisoDenegadoError:
             MessageBox.warning(self, "Sin permiso", "No tienes permiso para emitir facturas.")
         except Exception:

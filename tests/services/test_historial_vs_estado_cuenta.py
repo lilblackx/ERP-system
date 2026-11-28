@@ -11,7 +11,6 @@ sumando mal (p. ej. una tabla que terminaba en $160 con su cabecera en $130).
 
 from decimal import Decimal
 
-from app.db.models import NotaCreditoCliente
 from app.services.historial_cliente import (
     obtener_historial_cliente,
     obtener_saldo_total_pendiente,
@@ -281,11 +280,7 @@ def test_un_anticipo_aplicado_a_una_factura_posterior_cuadra_con_el_reporte(db_s
         id_caja=caja.id_caja,
         id_usuario=admin.id_usuario,
     )
-    factura = _credito(db, admin, vendedor, producto, cliente, 5)
-    nota = db.query(NotaCreditoCliente).filter_by(id_cliente=cliente.id_cliente).one()
-    NotaCreditoService.aplicar_nota_credito_cliente(
-        db, nota.id_nota_credito, factura.id_factura, Decimal("100.00"), admin.id_usuario
-    )
+    _credito(db, admin, vendedor, producto, cliente, 5)  # el anticipo se aplica solo
 
     _, reporte = _afirmar_que_cuadra(db, admin, cliente.id_cliente)
 

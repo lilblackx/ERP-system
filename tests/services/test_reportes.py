@@ -2242,19 +2242,14 @@ def test_estado_cuenta_cliente_anticipo_sin_deuda_aplicado_despues_no_deja_deuda
         id_caja=caja.id_caja,
         id_usuario=admin.id_usuario,
     )
-    factura = _factura_a_credito(db_session, admin, cliente, "100.00", date.today() + timedelta(days=10))
-    nota = db_session.query(NotaCreditoCliente).filter_by(id_cliente=cliente.id_cliente).one()
-    NotaCreditoService.aplicar_nota_credito_cliente(
-        db_session, nota.id_nota_credito, factura.id_factura, Decimal("60.00"), admin.id_usuario
-    )
+    vence = date.today() + timedelta(days=10)
+    _factura_a_credito(db_session, admin, cliente, "60.00", vence)  # consume 60 del anticipo al emitirse
 
     parcial = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)
-    assert parcial["saldo_final"] == Decimal("0.00")
+    assert parcial["saldo_final"] == Decimal("-40.00")
     assert parcial["saldo_a_favor"] == Decimal("40.00")
 
-    NotaCreditoService.aplicar_nota_credito_cliente(
-        db_session, nota.id_nota_credito, factura.id_factura, Decimal("40.00"), admin.id_usuario
-    )
+    _factura_a_credito(db_session, admin, cliente, "40.00", vence)
 
     completo = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)
     assert completo["saldo_final"] == Decimal("0.00")
@@ -2278,11 +2273,7 @@ def test_estado_cuenta_cliente_aplicar_el_excedente_de_un_sobreabono_no_lo_cuent
         id_caja=caja.id_caja,
         id_usuario=admin.id_usuario,
     )
-    segunda = _factura_a_credito(db_session, admin, cliente, "20.00", date.today() + timedelta(days=10))
-    nota = db_session.query(NotaCreditoCliente).filter_by(id_cliente=cliente.id_cliente).one()
-    NotaCreditoService.aplicar_nota_credito_cliente(
-        db_session, nota.id_nota_credito, segunda.id_factura, Decimal("20.00"), admin.id_usuario
-    )
+    _factura_a_credito(db_session, admin, cliente, "20.00", date.today() + timedelta(days=10))  # usa el excedente
 
     resultado = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)
 

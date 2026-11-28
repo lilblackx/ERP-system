@@ -12,14 +12,15 @@ from app.db.models import (
     CuentaBancaria,
     CuentaPorCobrar,
     CuentaPorCobrarBCV,
+    DevolucionNotaCredito,
     FacturaVenta,
     NotaCreditoCliente,
     PagoCobro,
     PagoCobroBCV,
 )
 from app.services.alcance_vendedor import vendedor_propio
+from app.services.notas_credito import consultar_aplicaciones_cliente, describir_aplicacion
 from app.services.permisos import PermisoDenegadoError, require_permiso
-from app.services.reportes import _aplicaciones_nc_cliente
 
 
 class HistorialItem(TypedDict):
@@ -281,7 +282,9 @@ def obtener_historial_cliente(session: Session, id_cliente: int, id_usuario: int
     # Notas de credito YA aplicadas a facturas de este cliente (el estado de cuenta las muestra como abono): aplicar una
     # nota no crea un pago, solo baja el saldo de la cuenta y deja constancia en Auditoria, de donde se leen.
     nc_aplicadas_por_factura: dict[int, list[dict]] = {}
-    for aplicacion in _aplicaciones_nc_cliente(session, ids_factura={f.id_factura for f in facturas}):
+    for aplicacion in consultar_aplicaciones_cliente(
+        session, ids_factura={f.id_factura for f in facturas}, incluir_revertidas=True
+    ):
         nc_aplicadas_por_factura.setdefault(aplicacion["id_factura"], []).append(aplicacion)
 
     # Obtener notas de crédito disponibles del cliente
@@ -293,11 +296,27 @@ def obtener_historial_cliente(session: Session, id_cliente: int, id_usuario: int
         .all()
     )
 
+    # Lo devuelto en dinero de cada nota (migrations/0106). No se deduce de monto - saldo: ahi tambien entra lo
+    # aplicado a facturas. Y una nota devuelta a la que le vuelve saldo (factura anulada) sigue teniendo su devolucion.
+    devuelto_por_nota: dict[int, Decimal] = {}
+    for id_nota, monto in (
+        session.query(DevolucionNotaCredito.id_nota_credito, DevolucionNotaCredito.monto)
+        .join(NotaCreditoCliente, NotaCreditoCliente.id_nota_credito == DevolucionNotaCredito.id_nota_credito)
+        .filter(NotaCreditoCliente.id_cliente == id_cliente)
+        .all()
+    ):
+        devuelto_por_nota[id_nota] = devuelto_por_nota.get(id_nota, Decimal("0.00")) + monto
+
     # Obtener notas de crédito devueltas del cliente
     notas_devueltas = (
         session.query(NotaCreditoCliente)
         .filter(NotaCreditoCliente.id_cliente == id_cliente)
-        .filter(NotaCreditoCliente.estado == "devuelta")
+        .filter(
+            (NotaCreditoCliente.estado == "devuelta")
+            | NotaCreditoCliente.id_nota_credito.in_(
+                session.query(DevolucionNotaCredito.id_nota_credito).scalar_subquery()
+            )
+        )
         .order_by(NotaCreditoCliente.fecha_creacion.desc())
         .all()
     )
@@ -355,7 +374,8 @@ def obtener_historial_cliente(session: Session, id_cliente: int, id_usuario: int
         pagos_bcv_factura = sum((p.monto for p in pagos_de_factura if isinstance(p, PagoCobroBCV)), Decimal("0.00"))
         conciliado = sum((c.monto for c in conciliaciones_por_factura.get(factura.id_factura, [])), Decimal("0.00"))
         notas_aplicadas = nc_aplicadas_por_factura.get(factura.id_factura, [])
-        nc_aplicado = sum((a["monto"] for a in notas_aplicadas), Decimal("0.00"))
+        # Las revertidas (factura anulada) se listan como constancia, pero ya no abonan nada.
+        nc_aplicado = sum((a["monto"] for a in notas_aplicadas if a["fecha_reversion"] is None), Decimal("0.00"))
 
         monto_factura = _cargo_de_la_factura(
             factura,
@@ -514,11 +534,12 @@ def obtener_historial_cliente(session: Session, id_cliente: int, id_usuario: int
                     "numero_factura": aplicacion["numero_nota_credito"] or "",
                     "fecha": aplicacion["fecha"].strftime("%Y-%m-%d %H:%M") if aplicacion["fecha"] else "",
                     "fecha_vencimiento": None,
-                    "monto": -aplicacion["monto"],  # Negativo: resta del saldo, como un pago
+                    # Negativo: resta del saldo, como un pago. Revertida: en cero, ya volvio a la nota.
+                    "monto": -aplicacion["monto"] if aplicacion["fecha_reversion"] is None else Decimal("0.00"),
                     "estado_factura": None,
                     "condicion_pago": None,
                     "dias_credito": None,
-                    "observaciones": f"Aplicada a la factura {factura.numero_factura}",
+                    "observaciones": describir_aplicacion(aplicacion),
                     "metodo_pago": None,
                     "monto_vuelto": Decimal("0.00"),
                     "metodo_vuelto": None,
@@ -571,7 +592,7 @@ def obtener_historial_cliente(session: Session, id_cliente: int, id_usuario: int
             "numero_factura": nota.numero_nota_credito or "",
             "fecha": fecha_creacion_str,
             "fecha_vencimiento": None,
-            "monto": nota.monto - nota.saldo_disponible,  # Monto devuelto (monto original - saldo restante)
+            "monto": devuelto_por_nota.get(nota.id_nota_credito, nota.monto - nota.saldo_disponible),
             "estado_factura": nota.estado,
             "condicion_pago": None,
             "dias_credito": None,

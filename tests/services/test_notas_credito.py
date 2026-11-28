@@ -254,6 +254,11 @@ def _crear_factura_credito(session, cliente, monto="80.00"):
 
 def test_aplicar_nota_credito_cliente_ok(db_session):
     cliente, factura_origen, admin = _crear_factura(db_session)
+    # limite_credito por defecto de crear_cliente() es 0 -- no califica para credito.
+    cliente.limite_credito = Decimal("1000.00")
+    db_session.commit()
+    factura_destino = _crear_factura_credito(db_session, cliente, monto="80.00")
+    # La nota nace despues de la factura: si existiera antes, la factura la consumiria sola al emitirse.
     nota = NotaCreditoService.crear_nota_credito_cliente(
         db_session,
         id_cliente=cliente.id_cliente,
@@ -262,10 +267,6 @@ def test_aplicar_nota_credito_cliente_ok(db_session):
         motivo="x",
         id_usuario=admin.id_usuario,
     )
-    # limite_credito por defecto de crear_cliente() es 0 -- no califica para credito.
-    cliente.limite_credito = Decimal("1000.00")
-    db_session.commit()
-    factura_destino = _crear_factura_credito(db_session, cliente, monto="80.00")
 
     nota_actualizada = NotaCreditoService.aplicar_nota_credito_cliente(
         db_session,
@@ -285,6 +286,9 @@ def test_aplicar_nota_credito_cliente_ok(db_session):
 
 def test_aplicar_nota_credito_cliente_parcial_deja_saldo_disponible(db_session):
     cliente, factura_origen, admin = _crear_factura(db_session)
+    cliente.limite_credito = Decimal("1000.00")
+    db_session.commit()
+    factura_destino = _crear_factura_credito(db_session, cliente, monto="80.00")
     nota = NotaCreditoService.crear_nota_credito_cliente(
         db_session,
         id_cliente=cliente.id_cliente,
@@ -293,9 +297,6 @@ def test_aplicar_nota_credito_cliente_parcial_deja_saldo_disponible(db_session):
         motivo="x",
         id_usuario=admin.id_usuario,
     )
-    cliente.limite_credito = Decimal("1000.00")
-    db_session.commit()
-    factura_destino = _crear_factura_credito(db_session, cliente, monto="80.00")
 
     nota_actualizada = NotaCreditoService.aplicar_nota_credito_cliente(
         db_session,
@@ -311,6 +312,9 @@ def test_aplicar_nota_credito_cliente_parcial_deja_saldo_disponible(db_session):
 
 def test_aplicar_nota_credito_cliente_excede_saldo_disponible_falla(db_session):
     cliente, factura_origen, admin = _crear_factura(db_session)
+    cliente.limite_credito = Decimal("1000.00")
+    db_session.commit()
+    factura_destino = _crear_factura_credito(db_session, cliente, monto="80.00")
     nota = NotaCreditoService.crear_nota_credito_cliente(
         db_session,
         id_cliente=cliente.id_cliente,
@@ -319,9 +323,6 @@ def test_aplicar_nota_credito_cliente_excede_saldo_disponible_falla(db_session):
         motivo="x",
         id_usuario=admin.id_usuario,
     )
-    cliente.limite_credito = Decimal("1000.00")
-    db_session.commit()
-    factura_destino = _crear_factura_credito(db_session, cliente, monto="80.00")
 
     with pytest.raises(ValueError, match="excede el saldo disponible"):
         NotaCreditoService.aplicar_nota_credito_cliente(
@@ -335,6 +336,9 @@ def test_aplicar_nota_credito_cliente_excede_saldo_disponible_falla(db_session):
 
 def test_aplicar_nota_credito_cliente_excede_saldo_pendiente_factura_falla(db_session):
     cliente, factura_origen, admin = _crear_factura(db_session)
+    cliente.limite_credito = Decimal("1000.00")
+    db_session.commit()
+    factura_destino = _crear_factura_credito(db_session, cliente, monto="30.00")
     nota = NotaCreditoService.crear_nota_credito_cliente(
         db_session,
         id_cliente=cliente.id_cliente,
@@ -343,9 +347,6 @@ def test_aplicar_nota_credito_cliente_excede_saldo_pendiente_factura_falla(db_se
         motivo="x",
         id_usuario=admin.id_usuario,
     )
-    cliente.limite_credito = Decimal("1000.00")
-    db_session.commit()
-    factura_destino = _crear_factura_credito(db_session, cliente, monto="30.00")
 
     with pytest.raises(ValueError, match="excede el saldo pendiente"):
         NotaCreditoService.aplicar_nota_credito_cliente(
@@ -382,6 +383,10 @@ def test_aplicar_nota_credito_cliente_de_otro_cliente_falla(db_session):
 
 def test_aplicar_nota_credito_cliente_ya_aplicada_falla(db_session):
     cliente, factura_origen, admin = _crear_factura(db_session)
+    cliente.limite_credito = Decimal("1000.00")
+    db_session.commit()
+    factura_destino_1 = _crear_factura_credito(db_session, cliente, monto="50.00")
+    factura_destino_2 = _crear_factura_credito(db_session, cliente, monto="10.00")
     nota = NotaCreditoService.crear_nota_credito_cliente(
         db_session,
         id_cliente=cliente.id_cliente,
@@ -390,9 +395,6 @@ def test_aplicar_nota_credito_cliente_ya_aplicada_falla(db_session):
         motivo="x",
         id_usuario=admin.id_usuario,
     )
-    cliente.limite_credito = Decimal("1000.00")
-    db_session.commit()
-    factura_destino_1 = _crear_factura_credito(db_session, cliente, monto="50.00")
     NotaCreditoService.aplicar_nota_credito_cliente(
         db_session,
         id_nota_credito=nota.id_nota_credito,
@@ -400,7 +402,6 @@ def test_aplicar_nota_credito_cliente_ya_aplicada_falla(db_session):
         monto=Decimal("50.00"),
         id_usuario=admin.id_usuario,
     )
-    factura_destino_2 = _crear_factura_credito(db_session, cliente, monto="10.00")
 
     with pytest.raises(ValueError, match="no esta disponible"):
         NotaCreditoService.aplicar_nota_credito_cliente(
@@ -414,6 +415,9 @@ def test_aplicar_nota_credito_cliente_ya_aplicada_falla(db_session):
 
 def test_aplicar_nota_credito_cliente_sin_usuario_autorizado_falla(db_session):
     cliente, factura_origen, admin = _crear_factura(db_session)
+    cliente.limite_credito = Decimal("1000.00")
+    db_session.commit()
+    factura_destino = _crear_factura_credito(db_session, cliente, monto="80.00")
     nota = NotaCreditoService.crear_nota_credito_cliente(
         db_session,
         id_cliente=cliente.id_cliente,
@@ -422,9 +426,6 @@ def test_aplicar_nota_credito_cliente_sin_usuario_autorizado_falla(db_session):
         motivo="x",
         id_usuario=admin.id_usuario,
     )
-    cliente.limite_credito = Decimal("1000.00")
-    db_session.commit()
-    factura_destino = _crear_factura_credito(db_session, cliente, monto="80.00")
 
     with pytest.raises(PermisoDenegadoError):
         NotaCreditoService.aplicar_nota_credito_cliente(
@@ -735,7 +736,12 @@ def test_listar_notas_credito_proveedor_sin_usuario_autorizado_falla(db_session)
 
 
 def _nota_y_factura_destino(session, monto_nota="50.00", monto_factura="80.00"):
+    """Una factura abierta y, despues, una nota disponible: queda para aplicarla a mano (si la nota existiera antes,
+    la factura la consumiria sola al emitirse)."""
     cliente, factura_origen, admin = _crear_factura(session)
+    cliente.limite_credito = Decimal("1000.00")
+    session.commit()
+    destino = _crear_factura_credito(session, cliente, monto=monto_factura)
     nota = NotaCreditoService.crear_nota_credito_cliente(
         session,
         id_cliente=cliente.id_cliente,
@@ -744,9 +750,7 @@ def _nota_y_factura_destino(session, monto_nota="50.00", monto_factura="80.00"):
         motivo="x",
         id_usuario=admin.id_usuario,
     )
-    cliente.limite_credito = Decimal("1000.00")
-    session.commit()
-    return nota, _crear_factura_credito(session, cliente, monto=monto_factura), admin
+    return nota, destino, admin
 
 
 def test_aplicar_una_nota_deja_una_fila_con_la_nota_la_cuenta_el_monto_y_quien_la_aplico(db_session):

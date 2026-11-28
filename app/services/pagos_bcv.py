@@ -398,7 +398,6 @@ class PagoBCVService:
                 Cliente.id_cliente,
                 Cliente.nombre_razon_social,
                 func.sum(CuentaPorCobrarBCV.saldo_pendiente).label("saldo_pendiente_total"),
-                func.sum(CuentaPorCobrarBCV.saldo_favor).label("saldo_favor_total"),
                 func.count(CuentaPorCobrarBCV.id_cuenta_por_cobrar).label("cantidad_cuentas"),
                 func.min(CuentaPorCobrarBCV.fecha_vencimiento).label("fecha_vencimiento_min"),
                 func.min(CuentaPorCobrarBCV.fecha_emision).label("fecha_emision_min"),
@@ -462,6 +461,9 @@ class PagoBCVService:
 
         resultados = resultado["items"]
 
+        # El saldo a favor sale de las notas: la columna saldo_favor de las cuentas BCV no la escribe nadie.
+        saldos_a_favor = NotaCreditoService.saldos_a_favor_por_cliente(session, [row.id_cliente for row in resultados])
+
         # Construir lista de objetos agrupados
         items = []
         for row in resultados:
@@ -473,7 +475,7 @@ class PagoBCVService:
 
             # Crear objeto simple con los datos agrupados
             saldo_pendiente = Decimal(str(row.saldo_pendiente_total)) if row.saldo_pendiente_total else Decimal("0.00")
-            saldo_favor = Decimal(str(row.saldo_favor_total)) if row.saldo_favor_total else Decimal("0.00")
+            saldo_favor = saldos_a_favor.get(row.id_cliente, Decimal("0.00"))
             saldo_vencido = Decimal(str(row.saldo_vencido_bcv)) if row.saldo_vencido_bcv else Decimal("0.00")
 
             item = type(

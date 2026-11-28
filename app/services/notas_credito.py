@@ -1,9 +1,10 @@
 import logging
+from collections.abc import Iterable
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, aliased, joinedload
 
 from app.db.models import (
     AplicacionNotaCreditoCliente,
@@ -13,12 +14,14 @@ from app.db.models import (
     Compra,
     CuentaBancaria,
     CuentaPorCobrar,
+    CuentaPorCobrarBCV,
     CuentaPorPagar,
     DevolucionNotaCredito,
     FacturaVenta,
     NotaCreditoCliente,
     NotaCreditoProveedor,
     Proveedor,
+    Usuario,
 )
 from app.services.auditoria import AuditoriaService
 from app.services.correlativos import siguiente_numero
@@ -27,6 +30,129 @@ from app.services.permisos import require_permiso
 from app.services.tesoreria import BancoService, CajaService
 
 logger = logging.getLogger(__name__)
+
+_TAMANO_LOTE_IN = 1000  # SQL Server limita los parametros de una consulta
+
+
+def _dia(fecha) -> str:
+    return fecha.strftime("%d/%m/%Y") if fecha else "sin fecha"
+
+
+def describir_origen_nota(fecha_pago_origen, numero_factura_origen: str | None, motivo: str | None) -> str:
+    """De donde salio el saldo a favor de una nota, en palabras que entienda el cliente."""
+    if fecha_pago_origen is not None:
+        return f"pago por encima de la deuda del {_dia(fecha_pago_origen)}"
+    if numero_factura_origen:
+        return f"de la factura {numero_factura_origen}"
+    return (motivo or "").strip() or "saldo a favor"
+
+
+def describir_nota(numero: str, fecha_nota, fecha_pago_origen, numero_factura_origen, motivo) -> str:
+    """'NC-000077 del 24/11/2026 (pago por encima de la deuda del 24/11/2026)'."""
+    origen = describir_origen_nota(fecha_pago_origen, numero_factura_origen, motivo)
+    return f"{numero} del {_dia(fecha_nota)} ({origen})"
+
+
+def describir_aplicacion(aplicacion: dict, ya_en_abono: bool = False) -> str:
+    """Texto unico de una aplicacion (relacion, historial, detalle de factura): de que nota salio y desde cuando,
+    a que factura fue, cuanto, y si fue automatica. `aplicacion` es una fila de `consultar_aplicaciones_cliente`.
+    `ya_en_abono`: la fila del pago que origino la nota ya trae ese dinero, asi que esta linea no resta de nuevo."""
+    nota = describir_nota(
+        aplicacion["numero_nota_credito"],
+        aplicacion["fecha_nota"],
+        aplicacion["fecha_pago_origen"],
+        aplicacion["numero_factura_origen"],
+        aplicacion["motivo"],
+    )
+    modo = "automática al facturar" if aplicacion["automatica"] else "manual"
+    factura = aplicacion["numero_factura"] + (" (BCV)" if aplicacion.get("id_cuenta_bcv") else "")
+    texto = f"Saldo a favor {nota} aplicado a {factura}: ${aplicacion['monto']:,.2f} ({modo})."
+    if aplicacion["fecha_reversion"] is not None:
+        return f"{texto} Devuelto a la nota el {_dia(aplicacion['fecha_reversion'])} por anulación: no cambia el saldo."
+    if ya_en_abono:
+        return f"{texto} Ya restado en ese pago."
+    return texto
+
+
+def consultar_aplicaciones_cliente(
+    session: Session,
+    desde: datetime | None = None,
+    hasta: datetime | None = None,
+    ids_factura: Iterable[int] | None = None,
+    incluir_revertidas: bool = False,
+) -> list[dict]:
+    """Aplicaciones de notas de credito de cliente a facturas, de la tabla `aplicaciones_nota_credito_cliente`
+    (migrations/0100 y 0109): aplicar una nota baja el saldo de la cuenta por cobrar sin crear un pago, y la fila es su
+    constancia, escrita en la misma transaccion. De la mas antigua a la mas reciente.
+
+    Con `ids_factura` solo se traen las dirigidas a esas facturas, por lotes. Las revertidas (factura anulada) no mueven
+    saldos: solo se piden, con `incluir_revertidas`, para mostrarlas como constancia."""
+    factura_destino = aliased(FacturaVenta)
+    factura_origen = aliased(FacturaVenta)
+    consulta = (
+        session.query(
+            AplicacionNotaCreditoCliente.id_aplicacion,
+            AplicacionNotaCreditoCliente.fecha_aplicacion,
+            AplicacionNotaCreditoCliente.monto,
+            AplicacionNotaCreditoCliente.automatica,
+            AplicacionNotaCreditoCliente.fecha_reversion,
+            AplicacionNotaCreditoCliente.id_cuenta_por_cobrar_bcv,
+            Usuario.nombre_usuario,
+            NotaCreditoCliente.id_nota_credito,
+            NotaCreditoCliente.numero_nota_credito,
+            NotaCreditoCliente.fecha_creacion,
+            NotaCreditoCliente.fecha_pago_origen,
+            NotaCreditoCliente.motivo,
+            factura_origen.numero_factura.label("numero_factura_origen"),
+            CuentaPorCobrar.id_factura,
+            factura_destino.numero_factura,
+        )
+        .join(NotaCreditoCliente, NotaCreditoCliente.id_nota_credito == AplicacionNotaCreditoCliente.id_nota_credito)
+        .join(
+            CuentaPorCobrar,
+            CuentaPorCobrar.id_cuenta_por_cobrar == AplicacionNotaCreditoCliente.id_cuenta_por_cobrar,
+        )
+        .join(factura_destino, factura_destino.id_factura == CuentaPorCobrar.id_factura)
+        .outerjoin(factura_origen, factura_origen.id_factura == NotaCreditoCliente.id_factura_origen)
+        .outerjoin(Usuario, Usuario.id_usuario == AplicacionNotaCreditoCliente.aplicado_por)
+    )
+    if not incluir_revertidas:
+        consulta = consulta.filter(AplicacionNotaCreditoCliente.fecha_reversion.is_(None))
+    if desde is not None:
+        consulta = consulta.filter(AplicacionNotaCreditoCliente.fecha_aplicacion >= desde)
+    if hasta is not None:
+        consulta = consulta.filter(AplicacionNotaCreditoCliente.fecha_aplicacion <= hasta)
+
+    if ids_factura is None:
+        filas = consulta.all()
+    else:
+        ids = sorted(set(ids_factura))
+        filas = []
+        for inicio in range(0, len(ids), _TAMANO_LOTE_IN):
+            filas.extend(consulta.filter(CuentaPorCobrar.id_factura.in_(ids[inicio : inicio + _TAMANO_LOTE_IN])).all())
+
+    filas.sort(key=lambda fila: (fila.fecha_aplicacion, fila.id_aplicacion))
+    return [
+        {
+            "fecha": fila.fecha_aplicacion,
+            "monto": fila.monto,
+            "automatica": bool(fila.automatica),
+            "fecha_reversion": fila.fecha_reversion,
+            # La cuenta BCV cuya deuda bajo (None: bajo la cuenta normal de la factura).
+            "id_cuenta_bcv": fila.id_cuenta_por_cobrar_bcv,
+            "usuario": fila.nombre_usuario,
+            "id_nota_credito": fila.id_nota_credito,
+            "numero_nota_credito": fila.numero_nota_credito,
+            "fecha_nota": fila.fecha_creacion,
+            # fecha_pago del abono que dejo la nota como excedente (None en las demas).
+            "fecha_pago_origen": fila.fecha_pago_origen,
+            "motivo": fila.motivo,
+            "numero_factura_origen": fila.numero_factura_origen,
+            "id_factura": fila.id_factura,
+            "numero_factura": fila.numero_factura,
+        }
+        for fila in filas
+    ]
 
 
 class NotaCreditoService:
@@ -88,6 +214,181 @@ class NotaCreditoService:
         session.add(nota)
         session.flush()
         return nota
+
+    @staticmethod
+    def notas_con_saldo(session: Session, id_cliente: int, bloquear: bool = False) -> list[NotaCreditoCliente]:
+        """Notas del cliente con saldo a favor sin usar, la mas antigua primero (es el orden en que se consumen).
+        Con `bloquear` toma UPDLOCK, igual que aplicar/devolver: nadie mas puede gastar esas notas hasta el commit."""
+        consulta = (
+            select(NotaCreditoCliente)
+            .where(
+                NotaCreditoCliente.id_cliente == id_cliente,
+                NotaCreditoCliente.estado == "disponible",
+                NotaCreditoCliente.saldo_disponible > 0,
+            )
+            .order_by(NotaCreditoCliente.fecha_creacion, NotaCreditoCliente.id_nota_credito)
+        )
+        if bloquear:
+            consulta = consulta.with_hint(NotaCreditoCliente, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
+        return list(session.execute(consulta.execution_options(populate_existing=True)).scalars())
+
+    @staticmethod
+    def saldos_a_favor_por_cliente(session: Session, ids_cliente: Iterable[int] | None = None) -> dict[int, Decimal]:
+        """Saldo a favor vigente de cada cliente que tiene alguno, sumado de sus notas: la unica fuente real. Las
+        columnas `saldo_favor` de las cuentas son copias que no cubren a un cliente sin cuentas (anticipo) ni a una
+        cuenta creada despues de la nota, y los paneles mostraban $0 a quien tenia dinero a favor."""
+        consulta = (
+            select(NotaCreditoCliente.id_cliente, func.sum(NotaCreditoCliente.saldo_disponible))
+            .where(NotaCreditoCliente.estado == "disponible", NotaCreditoCliente.saldo_disponible > 0)
+            .group_by(NotaCreditoCliente.id_cliente)
+        )
+        if ids_cliente is None:
+            return dict(session.execute(consulta).all())
+        ids = sorted(set(ids_cliente))
+        saldos: dict[int, Decimal] = {}
+        for inicio in range(0, len(ids), _TAMANO_LOTE_IN):
+            lote = ids[inicio : inicio + _TAMANO_LOTE_IN]
+            saldos.update(session.execute(consulta.where(NotaCreditoCliente.id_cliente.in_(lote))).all())
+        return saldos
+
+    @staticmethod
+    def resumen_saldo_a_favor(session: Session, notas: list[NotaCreditoCliente]) -> list[dict]:
+        """Numero, fecha, origen y saldo de cada nota, para mostrar ANTES de facturar de donde saldra el dinero."""
+        resumen = []
+        for nota in notas:
+            origen = session.get(FacturaVenta, nota.id_factura_origen) if nota.id_factura_origen else None
+            resumen.append(
+                {
+                    "numero_nota_credito": nota.numero_nota_credito,
+                    "fecha_nota": nota.fecha_creacion,
+                    "saldo": nota.saldo_disponible,
+                    "descripcion": describir_nota(
+                        nota.numero_nota_credito,
+                        nota.fecha_creacion,
+                        nota.fecha_pago_origen,
+                        origen.numero_factura if origen else None,
+                        nota.motivo,
+                    ),
+                }
+            )
+        return resumen
+
+    @staticmethod
+    def _aplicar_saldo_a_favor(
+        session: Session,
+        notas: list[NotaCreditoCliente],
+        cxc: CuentaPorCobrar,
+        id_usuario: int | None,
+        fecha: datetime,
+        cuenta_bcv: CuentaPorCobrarBCV | None = None,
+    ) -> list[dict]:
+        """Consume `notas` (bloqueadas, ver notas_con_saldo) contra la deuda de una factura recien emitida, hasta
+        cubrirla o agotarlas. La deuda es la de `cuenta_bcv` en una factura BCV (en dolares, 1 a 1, como sus cobros) y
+        la de `cxc` en las demas. Sin commit ni permiso propios: es parte de la emision, ya autorizada, y va en su
+        misma transaccion. Devuelve lo aplicado, nota por nota."""
+        # Los datos para describir cada nota se leen antes de consumirla.
+        resumen = NotaCreditoService.resumen_saldo_a_favor(session, notas)
+        deuda = cuenta_bcv if cuenta_bcv is not None else cxc
+        aplicado = []
+        for nota, datos in zip(notas, resumen, strict=True):
+            if deuda.saldo_pendiente <= 0:
+                break
+            monto = min(nota.saldo_disponible, deuda.saldo_pendiente)
+            nota.saldo_disponible -= monto
+            if nota.saldo_disponible == 0:
+                nota.estado = "aplicada"
+            deuda.saldo_pendiente -= monto
+            deuda.estado = "pagada" if deuda.saldo_pendiente == 0 else "parcial"
+            session.add(
+                AplicacionNotaCreditoCliente(
+                    id_nota_credito=nota.id_nota_credito,
+                    id_cuenta_por_cobrar=cxc.id_cuenta_por_cobrar,
+                    id_cuenta_por_cobrar_bcv=cuenta_bcv.id_cuenta_por_cobrar if cuenta_bcv is not None else None,
+                    monto=monto,
+                    # La hora de la factura y no GETDATE(): con el reloj de SQL Server atrasado la aplicacion
+                    # saldria en la relacion ANTES de la factura a la que se aplico.
+                    fecha_aplicacion=fecha,
+                    aplicado_por=id_usuario,
+                    automatica=True,
+                )
+            )
+            aplicado.append(
+                {
+                    "numero_nota_credito": nota.numero_nota_credito,
+                    "fecha_nota": datos["fecha_nota"],
+                    "descripcion": datos["descripcion"],
+                    "monto": monto,
+                    "saldo_restante_nota": nota.saldo_disponible,
+                }
+            )
+        session.flush()
+        return aplicado
+
+    @staticmethod
+    def _revertir_aplicaciones(session: Session, id_cuenta_por_cobrar: int, id_usuario: int | None) -> list[dict]:
+        """Al anular una factura, cada monto aplicado VUELVE a la nota de la que salio: conserva su numero y su fecha,
+        y no se emite otro documento. La aplicacion queda marcada como revertida (no se borra). Sin commit propio."""
+        aplicaciones = (
+            session.query(AplicacionNotaCreditoCliente)
+            .filter(
+                AplicacionNotaCreditoCliente.id_cuenta_por_cobrar == id_cuenta_por_cobrar,
+                AplicacionNotaCreditoCliente.fecha_reversion.is_(None),
+            )
+            .order_by(AplicacionNotaCreditoCliente.id_aplicacion)
+            .all()
+        )
+        ahora = datetime.now()
+        repuesto = []
+        for aplicacion in aplicaciones:
+            nota = session.execute(
+                select(NotaCreditoCliente)
+                .where(NotaCreditoCliente.id_nota_credito == aplicacion.id_nota_credito)
+                .with_hint(NotaCreditoCliente, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
+                .execution_options(populate_existing=True)
+            ).scalar_one()
+            nota.saldo_disponible += aplicacion.monto
+            nota.estado = "disponible"
+            aplicacion.fecha_reversion = ahora
+            aplicacion.revertida_por = id_usuario
+            repuesto.append({"numero_nota_credito": nota.numero_nota_credito, "monto": aplicacion.monto})
+            # Dentro del bucle y no al final: la sesion no hace autoflush, y si la siguiente aplicacion es de la
+            # MISMA nota, releerla pisaria en memoria lo recien repuesto (se perdia dinero).
+            session.flush()
+        return repuesto
+
+    @staticmethod
+    def _revertir_aplicaciones_proveedor(
+        session: Session, id_cuenta_por_pagar: int, id_usuario: int | None
+    ) -> list[dict]:
+        """Espejo de _revertir_aplicaciones del lado de compras: al anular la compra, cada monto aplicado vuelve a la
+        nota de proveedor de la que salio. Sin commit propio."""
+        aplicaciones = (
+            session.query(AplicacionNotaCreditoProveedor)
+            .filter(
+                AplicacionNotaCreditoProveedor.id_cuenta_por_pagar == id_cuenta_por_pagar,
+                AplicacionNotaCreditoProveedor.fecha_reversion.is_(None),
+            )
+            .order_by(AplicacionNotaCreditoProveedor.id_aplicacion)
+            .all()
+        )
+        ahora = datetime.now()
+        repuesto = []
+        for aplicacion in aplicaciones:
+            nota = session.execute(
+                select(NotaCreditoProveedor)
+                .where(NotaCreditoProveedor.id_nota_credito == aplicacion.id_nota_credito)
+                .with_hint(NotaCreditoProveedor, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
+                .execution_options(populate_existing=True)
+            ).scalar_one()
+            nota.saldo_disponible += aplicacion.monto
+            nota.estado = "disponible"
+            aplicacion.fecha_reversion = ahora
+            aplicacion.revertida_por = id_usuario
+            repuesto.append({"id_nota_credito": nota.id_nota_credito, "monto": aplicacion.monto})
+            # Dentro del bucle y no al final: la sesion no hace autoflush, y si la siguiente aplicacion es de la
+            # MISMA nota, releerla pisaria en memoria lo recien repuesto (se perdia dinero).
+            session.flush()
+        return repuesto
 
     @staticmethod
     def crear_nota_credito_cliente(
@@ -191,17 +492,30 @@ class NotaCreditoService:
             .where(CuentaPorCobrar.id_factura == id_factura_destino)
             .with_hint(CuentaPorCobrar, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
         ).scalar_one_or_none()
-        if cxc is None or cxc.estado not in ("pendiente", "parcial"):
+        # En una factura BCV la deuda vive en su cuenta BCV (la normal queda en cero): se descuenta de ahi.
+        cuenta_bcv = (
+            session.execute(
+                select(CuentaPorCobrarBCV)
+                .where(CuentaPorCobrarBCV.id_factura == id_factura_destino)
+                .with_hint(CuentaPorCobrarBCV, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
+            )
+            .scalars()
+            .first()
+        )
+        deuda = cuenta_bcv if cuenta_bcv is not None else cxc
+        if cxc is None or deuda.estado not in ("pendiente", "parcial", "vencida") or deuda.saldo_pendiente <= 0:
             raise ValueError("La factura destino no tiene saldo pendiente")
-        if monto > cxc.saldo_pendiente:
-            raise ValueError(f"El monto {monto} excede el saldo pendiente {cxc.saldo_pendiente} de la factura destino")
+        if monto > deuda.saldo_pendiente:
+            raise ValueError(
+                f"El monto {monto} excede el saldo pendiente {deuda.saldo_pendiente} de la factura destino"
+            )
 
         nota.saldo_disponible -= monto
         if nota.saldo_disponible == 0:
             nota.estado = "aplicada"
 
-        cxc.saldo_pendiente -= monto
-        cxc.estado = "pagada" if cxc.saldo_pendiente == 0 else "parcial"
+        deuda.saldo_pendiente -= monto
+        deuda.estado = "pagada" if deuda.saldo_pendiente == 0 else "parcial"
 
         # La constancia de la aplicacion va en la MISMA transaccion que baja los saldos: o quedan las dos cosas o
         # ninguna. El estado de cuenta y el historial del cliente leen de esta tabla (antes, de un evento de Auditoria).
@@ -209,6 +523,7 @@ class NotaCreditoService:
             AplicacionNotaCreditoCliente(
                 id_nota_credito=nota.id_nota_credito,
                 id_cuenta_por_cobrar=cxc.id_cuenta_por_cobrar,
+                id_cuenta_por_cobrar_bcv=cuenta_bcv.id_cuenta_por_cobrar if cuenta_bcv is not None else None,
                 monto=monto,
                 aplicado_por=id_usuario,
             )
