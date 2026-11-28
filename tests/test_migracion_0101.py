@@ -25,7 +25,7 @@ from app.db.models import Auditoria, CuentaPorPagar
 from app.services.compras import CompraService
 from app.services.reportes import _aplicaciones_nc_proveedor
 from tests.conftest import SCHEMA_PATH, TEST_DB_NAME, _odbc_connect_str
-from tests.factories import crear_caja, crear_producto, crear_proveedor, crear_usuario_admin
+from tests.factories import crear_caja_abierta, crear_producto, crear_proveedor, crear_usuario_admin
 
 MIG_DB_NAME = f"{TEST_DB_NAME}_mig101"
 ARCHIVO_0101 = MIGRATIONS_DIR / "0101_aplicaciones_nota_credito_proveedor.sql"
@@ -116,10 +116,7 @@ def _escenario(session):
     """Una nota de proveedor de $40 (compra de contado anulada) y una deuda a credito de $100 del mismo proveedor."""
     admin = crear_usuario_admin(session)
     proveedor = crear_proveedor(session, limite_credito=Decimal("100000.00"))
-    caja = crear_caja(session)
-    from app.services.tesoreria import CajaService
-
-    CajaService.abrir_caja(session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=Decimal("1000.00"))
+    caja = crear_caja_abierta(session, saldo_apertura=Decimal("1000.00"), id_usuario=admin.id_usuario)
     producto = crear_producto(session, cantidad_unidad=10)
     pago = {
         "metodo_pago": "efectivo",

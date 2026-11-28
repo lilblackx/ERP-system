@@ -3,7 +3,7 @@ import socket
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.models import (
@@ -18,6 +18,7 @@ from app.db.models import (
 from app.services.auditoria import AuditoriaService
 from app.services.bloqueo import esta_bloqueado
 from app.services.db_utils import (
+    LOCK_TIMEOUT_MS,
     _es_deadlock,
     _es_lock_timeout,
     aplicar_lock_timeout,
@@ -81,6 +82,65 @@ def _require_admin_o_cajero(
     'cajas'/'editar' en la matriz no alcanza porque el saldo inicial/final del turno se
     fija aca, no con el RBAC generico."""
     return _require_rol(session, id_usuario, {"ADMIN", "CAJERO"}, accion)
+
+
+def _equipo_actual() -> str:
+    """Nombre de esta PC, tal como queda en cajas.equipo al abrir un turno."""
+    return socket.gethostname()[:128]
+
+
+def _describir_turno(caja: Caja) -> str:
+    usuario = caja.usuario.nombre_usuario if caja.usuario is not None else "un usuario no registrado"
+    equipo = f"en el equipo {caja.equipo}" if caja.equipo else "en un equipo no registrado"
+    desde = f"{caja.fecha_apertura:%d/%m/%Y %H:%M}" if caja.fecha_apertura else "fecha no registrada"
+    return f"por '{usuario}' {equipo} desde el {desde}"
+
+
+def _motivo_turno_ya_abierto(session: Session, id_usuario: int) -> str | None:
+    """Por que `id_usuario` no puede abrir otro turno desde esta PC, o None si puede. Regla: un solo turno
+    abierto por equipo y uno solo por usuario. Si fallan las dos, manda la del equipo: es lo que quien esta
+    sentado frente a la PC puede resolver."""
+    equipo = _equipo_actual()
+    abiertas = (
+        session.query(Caja)
+        .options(joinedload(Caja.usuario))
+        .filter(Caja.fecha_apertura.isnot(None), Caja.fecha_cierre.is_(None))
+        .filter(or_(Caja.equipo == equipo, Caja.id_usuario == id_usuario))
+        .order_by(Caja.fecha_apertura, Caja.id_caja)
+        .all()
+    )
+    # casefold: la base compara sin distinguir mayusculas, y aca hay que decidir igual.
+    del_equipo = next((c for c in abiertas if (c.equipo or "").casefold() == equipo.casefold()), None)
+    if del_equipo is not None:
+        return (
+            f"En este equipo ({equipo}) ya hay una caja abierta: '{del_equipo.nombre_caja}', abierta "
+            f"{_describir_turno(del_equipo)}. Cierre ese turno antes de abrir otra caja."
+        )
+    del_usuario = next((c for c in abiertas if c.id_usuario == id_usuario), None)
+    if del_usuario is not None:
+        nombre = del_usuario.usuario.nombre_usuario if del_usuario.usuario is not None else str(id_usuario)
+        donde = f"en el equipo {del_usuario.equipo}" if del_usuario.equipo else "en un equipo no registrado"
+        return (
+            f"El usuario '{nombre}' ya tiene una caja abierta: '{del_usuario.nombre_caja}' {donde}, desde el "
+            f"{del_usuario.fecha_apertura:%d/%m/%Y %H:%M}. Cierre ese turno antes de abrir otra caja."
+        )
+    return None
+
+
+def _bloquear_aperturas_de_caja(session: Session) -> None:
+    """Serializa las aperturas de turno hasta el commit/rollback. La regla "un turno por equipo y por usuario"
+    involucra varias filas de cajas: bloquear solo la que se abre dejaba que dos aperturas simultaneas de cajas
+    distintas no se vieran entre si y pasaran las dos."""
+    resultado = session.execute(
+        text(
+            "SET NOCOUNT ON; DECLARE @r INT; "
+            "EXEC @r = sp_getapplock @Resource = 'nexo_apertura_caja', @LockMode = 'Exclusive', "
+            "@LockOwner = 'Transaction', @LockTimeout = :espera; SELECT @r;"
+        ),
+        {"espera": LOCK_TIMEOUT_MS},
+    ).scalar()
+    if resultado is None or resultado < 0:
+        raise ValueError("Otra estacion esta abriendo una caja. Intente de nuevo en unos segundos.")
 
 
 def _enmascarar_numero_cuenta(numero_cuenta: str | None) -> str | None:
@@ -520,20 +580,39 @@ class CajaService:
         return caja
 
     @staticmethod
+    def motivo_que_impide_abrir(session: Session, id_usuario: int) -> str | None:
+        """Para avisar ANTES de que el cajero elija caja y saldo. Es informativo: abrir_caja() vuelve a
+        comprobarlo bajo bloqueo."""
+        _require_admin_o_cajero(session, id_usuario)
+        return _motivo_turno_ya_abierto(session, id_usuario)
+
+    @staticmethod
     def abrir_caja(session: Session, id_caja: int, id_usuario: int, saldo_apertura) -> Caja:
         _require_admin_o_cajero(session, id_usuario)
         aplicar_lock_timeout(session)
-        # WITH (UPDLOCK, ROWLOCK): mismo patron que C1/C18 -- bloquea la fila hasta el
-        # commit para que una segunda apertura/cierre concurrente sobre la misma caja
-        # espere en vez de leer el mismo estado stale y pisar el saldo_apertura ya fijado
-        # (C22).
-        caja = session.execute(
-            select(Caja).where(Caja.id_caja == id_caja).with_hint(Caja, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
-        ).scalar_one_or_none()
-        if caja is None:
-            raise ValueError("Caja no encontrada")
-        if caja.fecha_apertura is not None and caja.fecha_cierre is None:
-            raise ValueError(f"La caja '{caja.nombre_caja}' ya esta abierta")
+        try:
+            # Primero el bloqueo global de aperturas y despues la fila: siempre en ese orden.
+            _bloquear_aperturas_de_caja(session)
+            # WITH (UPDLOCK, ROWLOCK): mismo patron que C1/C18 -- bloquea la fila hasta el
+            # commit para que una segunda apertura/cierre concurrente sobre la misma caja
+            # espere en vez de leer el mismo estado stale y pisar el saldo_apertura ya fijado
+            # (C22).
+            caja = session.execute(
+                select(Caja)
+                .where(Caja.id_caja == id_caja)
+                .with_hint(Caja, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
+            ).scalar_one_or_none()
+            if caja is None:
+                raise ValueError("Caja no encontrada")
+            if caja.fecha_apertura is not None and caja.fecha_cierre is None:
+                raise ValueError(f"La caja '{caja.nombre_caja}' ya esta abierta {_describir_turno(caja)}")
+            motivo = _motivo_turno_ya_abierto(session, id_usuario)
+            if motivo is not None:
+                raise ValueError(motivo)
+        except ValueError:
+            # El rollback suelta los bloqueos ya: quien llama muestra el aviso con la sesion abierta.
+            session.rollback()
+            raise
 
         caja.fecha_apertura = datetime.now()
         caja.fecha_cierre = None
@@ -541,7 +620,7 @@ class CajaService:
         caja.saldo_cierre = None
         caja.estado_caja = "ABIERTA"
         caja.id_usuario = id_usuario
-        caja.equipo = socket.gethostname()[:128]
+        caja.equipo = _equipo_actual()
 
         try:
             session.commit()

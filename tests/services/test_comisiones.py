@@ -17,10 +17,10 @@ from app.db.models import (
 from app.services.comisiones import ComisionService, PagoComisionService
 from app.services.pagos import PagoService
 from app.services.permisos import PermisoDenegadoError
-from app.services.tesoreria import CajaService
 from app.services.ventas import VentaService
 from tests.factories import (
     crear_caja,
+    crear_caja_abierta,
     crear_cliente,
     crear_cuenta_bancaria,
     crear_precio_producto,
@@ -33,11 +33,7 @@ from tests.factories import (
 
 def _caja_abierta(session, saldo=Decimal("100000.00")):
     """Pagar comisiones en efectivo exige caja con turno abierto y saldo suficiente."""
-    caja = crear_caja(session)
-    CajaService.abrir_caja(
-        session, caja.id_caja, id_usuario=crear_usuario_admin(session).id_usuario, saldo_apertura=saldo
-    )
-    return caja
+    return crear_caja_abierta(session, saldo_apertura=saldo, id_usuario=crear_usuario_admin(session).id_usuario)
 
 
 def _crear_comisiones_liberadas(session, vendedor, admin, cantidades_precios: list[tuple[Decimal, Decimal, Decimal]]):

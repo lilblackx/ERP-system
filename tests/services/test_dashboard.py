@@ -226,6 +226,10 @@ def test_grafico_semanal_tiene_siete_dias_incluyendo_hoy(db_session):
 
 def test_cajas_activas_solo_incluye_abiertas_hoy(db_session):
     admin = crear_usuario_admin(db_session)
+    caja_cerrada = crear_caja(db_session, nombre_caja="Cerrada")
+    CajaService.abrir_caja(db_session, caja_cerrada.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+    CajaService.cerrar_caja(db_session, caja_cerrada.id_caja, id_usuario_cierre=admin.id_usuario)
+
     caja_abierta_hoy = crear_caja(db_session, nombre_caja="Abierta hoy")
     CajaService.abrir_caja(
         db_session,
@@ -233,10 +237,6 @@ def test_cajas_activas_solo_incluye_abiertas_hoy(db_session):
         id_usuario=admin.id_usuario,
         saldo_apertura=Decimal("50.00"),
     )
-
-    caja_cerrada = crear_caja(db_session, nombre_caja="Cerrada")
-    CajaService.abrir_caja(db_session, caja_cerrada.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
-    CajaService.cerrar_caja(db_session, caja_cerrada.id_caja, id_usuario_cierre=admin.id_usuario)
 
     caja_abierta_ayer = Caja(
         nombre_caja="Abierta ayer",

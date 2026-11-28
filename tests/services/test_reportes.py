@@ -34,6 +34,7 @@ from app.services.ventas import VentaService
 from tests.factories import (
     crear_banco,
     crear_caja,
+    crear_caja_abierta,
     crear_categoria,
     crear_cliente,
     crear_cuenta_bancaria,
@@ -3227,9 +3228,8 @@ def test_movimientos_caja_periodo_sin_movimientos(db_session):
 def test_movimientos_caja_periodo_filtra_por_caja_y_tipo_con_totales(db_session):
     admin = crear_usuario_admin(db_session)
     caja_a = crear_caja(db_session)
-    caja_b = crear_caja(db_session)
+    caja_b = crear_caja_abierta(db_session)
     CajaService.abrir_caja(db_session, caja_a.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
-    CajaService.abrir_caja(db_session, caja_b.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
     hoy = date.today()
 
     CajaService.registrar_movimiento_manual(
@@ -3344,11 +3344,10 @@ def test_cierre_diario_por_cajero_filtra_por_cajero(db_session):
     admin = crear_usuario_admin(db_session)
     otro_admin = crear_usuario_admin(db_session)
     caja_a = crear_caja(db_session)
-    caja_b = crear_caja(db_session)
+    crear_caja_abierta(db_session, id_usuario=otro_admin.id_usuario)
     hoy = date.today()
 
     CajaService.abrir_caja(db_session, caja_a.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
-    CajaService.abrir_caja(db_session, caja_b.id_caja, id_usuario=otro_admin.id_usuario, saldo_apertura=0)
 
     resultado = ReporteService.cierre_diario_por_cajero(
         db_session,

@@ -69,3 +69,69 @@ def test_abrir_pasa_el_saldo_tecleado_al_servicio(qtbot, monkeypatch):
     dialogo._abrir()
 
     assert llamada["saldo_apertura"] == Decimal("2500.75")
+
+
+# --- Aviso de "ya hay una caja abierta" justo despues de identificarse ------------------
+
+
+def _verificar(qtbot, monkeypatch, motivo, cajas=()):
+    from types import SimpleNamespace
+
+    import app.ui.caja_apertura_dialog as cad
+
+    avisos = []
+    monkeypatch.setattr(
+        cad.MessageBox, "warning", staticmethod(lambda p, titulo, texto: avisos.append((titulo, texto)))
+    )
+    monkeypatch.setattr(
+        cad, "authenticate", lambda *a, **k: SimpleNamespace(id_usuario=7, nombre_usuario="ana", id_rol=None)
+    )
+    monkeypatch.setattr(cad.CajaService, "listar_cajas", staticmethod(lambda *a, **k: list(cajas)))
+    monkeypatch.setattr(cad.CajaService, "motivo_que_impide_abrir", staticmethod(lambda *a, **k: motivo))
+    dialogo = CajaAperturaDialog(MagicMock())
+    qtbot.addWidget(dialogo)
+    dialogo.usuario_input.setText("ana")
+    dialogo.clave_input.setText("clave")
+    dialogo._verificar_identidad()
+    return dialogo, avisos
+
+
+def _caja(id_caja, nombre, abierta):
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        id_caja=id_caja, nombre_caja=nombre, fecha_apertura=datetime(2026, 1, 1) if abierta else None, fecha_cierre=None
+    )
+
+
+def test_si_no_se_puede_abrir_avisa_al_identificarse_y_no_deja_elegir_caja(qtbot, monkeypatch):
+    motivo = "En este equipo (PC-1) ya hay una caja abierta: 'Mostrador'."
+
+    dialogo, avisos = _verificar(qtbot, monkeypatch, motivo, [_caja(2, "Deposito", False)])
+
+    assert avisos == [("Ya hay una caja abierta", motivo)]
+    assert dialogo.card_apertura.isHidden()
+    assert dialogo.caja_combo.count() == 0
+    assert dialogo._verificado is False
+
+
+def test_un_turno_viejo_sin_equipo_que_abrio_esta_estacion_tambien_bloquea(qtbot, monkeypatch):
+    from app.utils.caja_local import guardar_caja_local
+
+    guardar_caja_local(1)
+    cajas = [_caja(1, "Mostrador", True), _caja(2, "Deposito", False)]
+
+    dialogo, avisos = _verificar(qtbot, monkeypatch, None, cajas)
+
+    assert len(avisos) == 1
+    assert "En este equipo ya hay una caja abierta: 'Mostrador'" in avisos[0][1]
+    assert dialogo.card_apertura.isHidden()
+
+
+def test_sin_impedimento_ofrece_las_cajas_cerradas(qtbot, monkeypatch):
+    dialogo, avisos = _verificar(qtbot, monkeypatch, None, [_caja(2, "Deposito", False)])
+
+    assert avisos == []
+    assert dialogo.caja_combo.count() == 1
+    assert not dialogo.card_apertura.isHidden()

@@ -48,7 +48,7 @@ from app.ui.styles import (
     ICON_CHEVRON_DOWN_URL,
     aplicar_sombra,
 )
-from app.utils.caja_local import guardar_caja_local, obtener_caja_local
+from app.utils.caja_local import cajas_de_esta_estacion, guardar_caja_local, obtener_caja_local
 
 DIALOG_STYLE = f"""
 QDialog {{
@@ -284,12 +284,19 @@ class CajaAperturaDialog(QDialog):
 
         try:
             cajas = CajaService.listar_cajas(self.session, id_usuario=usuario.id_usuario)
+            motivo = CajaService.motivo_que_impide_abrir(self.session, usuario.id_usuario)
         except PermisoDenegadoError:
             MessageBox.warning(
                 self,
                 "Sin permiso",
                 f"'{usuario.nombre_usuario}' no tiene permiso para abrir turnos de caja.",
             )
+            return
+
+        if motivo is None:
+            motivo = self._motivo_por_caja_de_esta_estacion(cajas)
+        if motivo is not None:
+            MessageBox.warning(self, "Ya hay una caja abierta", motivo)
             return
 
         cajas_cerradas = [c for c in cajas if c.fecha_apertura is None or c.fecha_cierre is not None]
@@ -333,6 +340,19 @@ class CajaAperturaDialog(QDialog):
         # se hace visible despues -- adjustSize() lo fuerza a crecer para la card de
         # apertura recien revelada.
         self.adjustSize()
+
+    @staticmethod
+    def _motivo_por_caja_de_esta_estacion(cajas: list) -> str | None:
+        """Respaldo para los turnos sin equipo registrado en la base (abiertos antes de la migracion 0103): la
+        estacion recuerda localmente que caja abrio."""
+        abiertas = [c for c in cajas if c.fecha_apertura is not None and c.fecha_cierre is None]
+        propias = cajas_de_esta_estacion(abiertas)
+        if not propias:
+            return None
+        return (
+            f"En este equipo ya hay una caja abierta: '{propias[0].nombre_caja}'. "
+            "Cierre ese turno antes de abrir otra caja."
+        )
 
     # ── Paso 2: apertura ───────────────────────────────────────────────────
 
