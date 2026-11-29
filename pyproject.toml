@@ -8,3 +8,5 @@ select = ["E", "F", "I", "UP", "B", "S110", "S112"]
 [tool.ruff.lint.per-file-ignores]
 # Teardown de fixtures: un rollback fallido al limpiar no debe tapar el resultado del test.
 "tests/conftest.py" = ["S110"]
+# FastAPI usa Depends() en los defaults de los endpoints por diseno.
+"app/api/**" = ["B008"]

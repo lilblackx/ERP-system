@@ -9,6 +9,9 @@ bcrypt==5.0.0
 qtawesome==1.4.2
 # Verificacion de firmas Ed25519 de las licencias (app/services/licencia.py)
 cryptography==50.0.2
+fastapi==0.115.12
+uvicorn==0.34.2
+PyJWT==2.10.1
 openpyxl==3.1.5
 reportlab==4.2.0
 # Geolocalizacion precisa nativa de Windows (app/ui/geo_windows.py, boton "Mi ubicacion"
