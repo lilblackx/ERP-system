@@ -1,6 +1,7 @@
 """Las operaciones criticas (cobros, pagos, notas de credito, movimientos manuales, devoluciones y permisos) muestran
 un resumen y piden confirmacion: si se cancela, no se registra nada."""
 
+from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -18,7 +19,7 @@ import app.ui.cuentas_por_pagar_panel as cxp
 import app.ui.facturacion_panel as facturacion
 import app.ui.notas_credito_proveedor_dialog as nc_proveedor
 import app.ui.roles_permisos_panel as rpp
-from app.ui import confirmacion, pantalla
+from app.ui import confirmacion, pantalla, referencia_duplicada
 from app.ui.confirmacion import CambioDeSaldo, DialogoConfirmacion, Resumen, Tabla
 from app.ui.styles import SCROLLBAR_QSS
 from tests.ui.test_abono_general_tasa import (  # noqa: F401 (fixtures)
@@ -439,3 +440,55 @@ def test_cancelar_una_anulacion_no_anula_nada(cancelar, monkeypatch, modulo, cla
     anular.assert_not_called()
     for dato in ("· Ana", "Total de la factura\n$800.00", "Motivo\nError de carga", "no se puede deshacer"):
         assert dato in cancelar[0]
+
+
+_PAGO_ANTERIOR = {
+    "monto": Decimal("30.00"),
+    "moneda": "VES",
+    "monto_moneda_origen": Decimal("1200.00"),
+    "monto_bolivares": Decimal("1200.00"),
+    "fecha": datetime(2026, 11, 27, 10, 15),
+    "cliente": "Comercial Ana",
+    "banco": "Banco de prueba",
+    "metodo": "transferencia",
+    "cartera": "BCV",
+}
+
+
+def test_el_aviso_de_referencia_repetida_muestra_el_pago_anterior(cancelar, monkeypatch):
+    monkeypatch.setattr(
+        referencia_duplicada.PagoService, "buscar_pagos_por_referencia", staticmethod(lambda *a: [_PAGO_ANTERIOR])
+    )
+
+    assert not referencia_duplicada.advertir_referencia_duplicada(None, MagicMock(), "REF-1")
+
+    for dato in ('Referencia "REF-1"', "Comercial Ana", "Banco de prueba · Transferencia (BCV)", "Bs 1,200.00"):
+        assert dato in cancelar[0]
+
+
+def test_cancelar_en_la_referencia_repetida_no_registra_el_cobro(pago_unico, monkeypatch):  # noqa: F811
+    """Se confirma el resumen del cobro y despues se cancela en el aviso de la referencia."""
+    es_bcv = isinstance(pago_unico, bcv.PagoCobroBCVDialog)
+    servicio, metodo = (
+        (bcv.PagoBCVService, "registrar_pago_cobro_bcv") if es_bcv else (cxc.PagoService, "registrar_pago_cobro")
+    )
+    registrar = _espia(monkeypatch, servicio, metodo)
+    monkeypatch.setattr(
+        referencia_duplicada.PagoService, "buscar_pagos_por_referencia", staticmethod(lambda *a: [_PAGO_ANTERIOR])
+    )
+    mostradas = []
+
+    def responder(parent, resumen):
+        mostradas.append(resumen.titulo)
+        return resumen.titulo != "Referencia ya registrada"
+
+    monkeypatch.setattr(confirmacion, "_preguntar", responder)
+    _elegir_metodo(pago_unico, "zelle")
+    pago_unico.monto_input.set_value(Decimal("500.00"))
+    pago_unico.referencia_input.setText("REF-1")
+
+    pago_unico._validar_y_aceptar()
+
+    registrar.assert_not_called()
+    assert mostradas[-1] == "Referencia ya registrada" and len(mostradas) == 2
+    assert not pago_unico.result()
