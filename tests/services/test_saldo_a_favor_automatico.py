@@ -486,9 +486,7 @@ def test_anular_devuelve_el_saldo_a_la_misma_nota_sin_crear_otra(db_session):
     _sin_anuladas_da_lo_mismo(caso, "-100.00")
 
     # Ni la aplicacion revertida ni su devolucion a la nota son filas del estado de cuenta.
-    assert not [
-        f for f in caso.relacion()["filas"] if "Devuelto a la nota" in (f["descripcion"] or "")
-    ]
+    assert not [f for f in caso.relacion()["filas"] if "Devuelto a la nota" in (f["descripcion"] or "")]
     historial = obtener_historial_cliente(db_session, caso.cliente.id_cliente, caso.admin.id_usuario)
     assert not [i for i in historial if i["tipo_transaccion"] == "aplicacion_nota_credito"]
 

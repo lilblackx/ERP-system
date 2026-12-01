@@ -2707,7 +2707,7 @@ def test_estado_cuenta_cliente_sin_anuladas_oculta_la_factura_anulada_y_sus_pago
 
     # La anulacion deja una nota de credito con saldo a favor: ya no es fila en
     # ninguno de los dos reportes (solo vive en el contador saldo_a_favor).
-    nc = db_session.query(NotaCreditoCliente).filter_by(id_cliente=cliente.id_cliente).one()
+    db_session.query(NotaCreditoCliente).filter_by(id_cliente=cliente.id_cliente).one()
     assert {f["referencia"] for f in con["filas"]} == {
         viva.numero_factura,
         f"{anulada.numero_factura} (anulada)",
@@ -2758,7 +2758,7 @@ def test_estado_cuenta_cliente_factura_bcv_anulada_con_pago_sale_marcada_y_sus_p
 
     # La anulacion deja una nota de credito con saldo a favor: ya no es fila en
     # ninguno de los dos reportes (solo vive en el contador saldo_a_favor).
-    nc = db_session.query(NotaCreditoCliente).filter_by(id_cliente=cliente.id_cliente).one()
+    db_session.query(NotaCreditoCliente).filter_by(id_cliente=cliente.id_cliente).one()
     assert [(f["tipo"], f["referencia"]) for f in con["filas"]] == [
         ("Factura", f"{factura.numero_factura} (BCV) (anulada)"),
         ("Pago", f"{factura.numero_factura} (BCV)"),

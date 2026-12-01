@@ -11,12 +11,12 @@ sumando mal (p. ej. una tabla que terminaba en $160 con su cabecera en $130).
 
 from decimal import Decimal
 
+from app.db.models import DevolucionNotaCredito, NotaCreditoCliente
 from app.services.historial_cliente import (
     obtener_historial_cliente,
     obtener_saldo_total_pendiente,
     obtener_saldo_total_positivo,
 )
-from app.db.models import DevolucionNotaCredito, NotaCreditoCliente
 from app.services.notas_credito import NotaCreditoService
 from app.services.otros_movimientos import OtrosMovimientosService
 from app.services.pagos import PagoService
@@ -116,19 +116,13 @@ def _afirmar_que_cuadra(db, admin, id_cliente):
     # en el contador -- la fila del pago ya se compenso con el cargo de la anulada.
     fechas_pago = _fechas_de_pago(db, id_cliente)
     notas_y = [
-        n
-        for n in db.query(NotaCreditoCliente).filter_by(id_cliente=id_cliente)
-        if n.fecha_pago_origen in fechas_pago
+        n for n in db.query(NotaCreditoCliente).filter_by(id_cliente=id_cliente) if n.fecha_pago_origen in fechas_pago
     ]
     ids_y = {n.id_nota_credito for n in notas_y}
-    favor_en_filas = sum(
-        (n.saldo_disponible for n in notas_y if n.saldo_disponible > 0), Decimal("0.00")
-    ) + sum(
+    favor_en_filas = sum((n.saldo_disponible for n in notas_y if n.saldo_disponible > 0), Decimal("0.00")) + sum(
         (
             d.monto
-            for d in db.query(DevolucionNotaCredito).filter(
-                DevolucionNotaCredito.id_nota_credito.in_(ids_y or {0})
-            )
+            for d in db.query(DevolucionNotaCredito).filter(DevolucionNotaCredito.id_nota_credito.in_(ids_y or {0}))
         ),
         Decimal("0.00"),
     )

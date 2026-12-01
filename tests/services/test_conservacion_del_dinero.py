@@ -73,9 +73,7 @@ def _esperado_estado_cuenta(db, id_cliente, incluir_contado=True, incluir_anulad
     ese filtro no es el mismo que el completo."""
     from app.services.notas_credito import consultar_aplicaciones_cliente
 
-    facturas = {
-        f.id_factura: f for f in db.query(FacturaVenta).filter(FacturaVenta.id_cliente_factura == id_cliente)
-    }
+    facturas = {f.id_factura: f for f in db.query(FacturaVenta).filter(FacturaVenta.id_cliente_factura == id_cliente)}
 
     def visible(id_factura):
         f = facturas.get(id_factura)
@@ -132,9 +130,7 @@ def _esperado_estado_cuenta(db, id_cliente, incluir_contado=True, incluir_anulad
     excedentes: dict = {}
     for nota in db.query(NotaCreditoCliente).filter_by(id_cliente=id_cliente):
         if nota.fecha_pago_origen in fechas_pago:
-            excedentes[nota.fecha_pago_origen] = (
-                excedentes.get(nota.fecha_pago_origen, Decimal("0.00")) + nota.monto
-            )
+            excedentes[nota.fecha_pago_origen] = excedentes.get(nota.fecha_pago_origen, Decimal("0.00")) + nota.monto
     # Aplicaciones de notas de credito que si se re-suman al cargo (las del excedente).
     nc_por_factura: dict[int, Decimal] = {}
     nc_por_cuenta_bcv: dict[int, Decimal] = {}
@@ -194,9 +190,7 @@ def _esperado_estado_cuenta(db, id_cliente, incluir_contado=True, incluir_anulad
                 p.creado_por,
             )
             grupos[clave] = grupos.get(clave, Decimal("0.00")) + p.monto
-        return _suma(
-            monto + excedentes.get(clave[0], Decimal("0.00")) for clave, monto in grupos.items()
-        )
+        return _suma(monto + excedentes.get(clave[0], Decimal("0.00")) for clave, monto in grupos.items())
 
     abono = abonos_visibles(pagos) + abonos_visibles(pagos_bcv) + _suma(c.monto for c in conciliaciones)
     return cargo - abono

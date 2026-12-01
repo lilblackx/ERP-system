@@ -737,9 +737,7 @@ class PagoBCVService:
                     motivo=descripcion_abono_saldo_favor(
                         metodo_pago,
                         cuenta_destino,
-                        (saldo_restante * tasa_cambio).quantize(Decimal("0.01"))
-                        if tasa_cambio
-                        else None,
+                        (saldo_restante * tasa_cambio).quantize(Decimal("0.01")) if tasa_cambio else None,
                         tasa_cambio,
                     ),
                     id_usuario=id_usuario,
