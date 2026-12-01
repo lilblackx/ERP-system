@@ -249,7 +249,7 @@ def _armar_html(datos: dict, config_empresa: ConfiguracionEmpresa | None, es_cop
     if es_copia:
         copia_texto = (
             f'<p style="color:{COLOR_DANGER};font-weight:bold;font-size:16pt;text-align:center;margin:10pt 0;">'
-            f"--- COPIA DEL CLIENTE ---</p>"
+            f"*** COPIA DEL CLIENTE ***</p>"
         )
 
     encabezado_empresa = (
