@@ -335,6 +335,15 @@ class PagoCobroBCVDialog(ConversionBolivaresMixin, QDialog):
         layout.addWidget(lbl_ref)
         layout.addWidget(self.referencia_input)
 
+        lbl_desc = QLabel("Descripción")
+        lbl_desc.setProperty("class", "FormLabel")
+        self.descripcion_input = QLineEdit()
+        self.descripcion_input.setPlaceholderText("Opcional")
+        self.descripcion_input.setFixedHeight(32)
+        self.descripcion_input.setMaxLength(255)  # columna descripcion VARCHAR(255)
+        layout.addWidget(lbl_desc)
+        layout.addWidget(self.descripcion_input)
+
         root.addWidget(card, stretch=1)
 
         footer = QHBoxLayout()
@@ -592,6 +601,7 @@ class PagoCobroBCVDialog(ConversionBolivaresMixin, QDialog):
                         id_caja=id_caja,
                         id_tasa=id_tasa,
                         referencia=referencia,
+                        descripcion=self.descripcion_input.text().strip() or None,
                         id_usuario=self.id_usuario,
                     ),
                     session=session,

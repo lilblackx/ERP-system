@@ -1142,6 +1142,7 @@ class PagoCobro(Base):
     monto_bolivares: Mapped[decimal.Decimal | None] = mapped_column(Numeric(20, 2))
     tasa_cambio: Mapped[decimal.Decimal | None] = mapped_column(Numeric(18, 2))
     referencia: Mapped[str | None] = mapped_column(String(100))
+    descripcion: Mapped[str | None] = mapped_column(String(255))
     fecha_pago: Mapped[datetime.datetime] = mapped_column(DateTime, server_default=func.getdate())
     creado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
 
@@ -1178,6 +1179,7 @@ class PagoCobroBCV(Base):
     monto_bolivares: Mapped[decimal.Decimal | None] = mapped_column(Numeric(20, 2))
     tasa_cambio: Mapped[decimal.Decimal | None] = mapped_column(Numeric(18, 2))
     referencia: Mapped[str | None] = mapped_column(String(100))
+    descripcion: Mapped[str | None] = mapped_column(String(255))
     fecha_pago: Mapped[datetime.datetime] = mapped_column(DateTime, server_default=func.getdate())
     creado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
 

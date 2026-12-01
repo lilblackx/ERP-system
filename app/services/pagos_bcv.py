@@ -55,6 +55,7 @@ class PagoBCVService:
         id_caja: int | None = None,
         id_tasa: int | None = None,
         referencia: str | None = None,
+        descripcion: str | None = None,
         fecha_pago: date | datetime | None = None,
         id_usuario: int | None = None,
     ):
@@ -126,6 +127,7 @@ class PagoBCVService:
                 id_caja=id_caja,
                 id_tasa=id_tasa,
                 referencia=referencia,
+                descripcion=descripcion,
                 fecha_pago=fecha_pago,
                 id_usuario=id_usuario,
             )
@@ -152,6 +154,7 @@ class PagoBCVService:
         id_caja: int | None = None,
         id_tasa: int | None = None,
         referencia: str | None = None,
+        descripcion: str | None = None,
         fecha_pago: date | datetime | None = None,
         id_usuario: int | None = None,
     ) -> PagoCobroBCV:
@@ -197,6 +200,7 @@ class PagoBCVService:
             monto_bolivares=(to_decimal(monto_bolivares) if monto_bolivares is not None else None),
             tasa_cambio=to_decimal(tasa_cambio) if tasa_cambio is not None else None,
             referencia=referencia,
+            descripcion=descripcion,
             fecha_pago=fecha_pago,
             creado_por=id_usuario,
         )
@@ -205,10 +209,12 @@ class PagoBCVService:
 
         factura = cuenta.factura
         cliente = factura.cliente if factura else None
-        descripcion = f"Cobro a cliente BCV: {cliente.nombre_razon_social if cliente else 'Desconocido'}"
+        descripcion_mov = f"Cobro a cliente BCV: {cliente.nombre_razon_social if cliente else 'Desconocido'}"
         if factura is not None and factura.numero_factura:
-            descripcion += f" - Fact. {factura.numero_factura}"
-        descripcion = descripcion[:255]
+            descripcion_mov += f" - Fact. {factura.numero_factura}"
+        if descripcion:
+            descripcion_mov += f" - {descripcion}"
+        descripcion_mov = descripcion_mov[:255]
 
         if id_cuenta_bancaria is not None:
             session.add(
@@ -221,7 +227,7 @@ class PagoBCVService:
                     id_tasa=id_tasa,
                     fecha_movimiento=fecha_pago,
                     referencia_movimiento=referencia,
-                    descripcion_movimiento=descripcion,
+                    descripcion_movimiento=descripcion_mov,
                     creado_por=id_usuario,
                     fecha_creacion=datetime.now(),
                     id_pago_cobro_bcv=pago.id_pago_cobro_bcv,
@@ -232,7 +238,7 @@ class PagoBCVService:
                 CajaMovimiento(
                     id_caja=id_caja,
                     tipo_movimiento="entrada",
-                    descripcion_movimiento=descripcion,
+                    descripcion_movimiento=descripcion_mov,
                     monto_movimiento=monto,
                     fecha_registro=fecha_pago,
                     creado_por=id_usuario,
@@ -256,6 +262,7 @@ class PagoBCVService:
         id_caja: int | None = None,
         id_tasa: int | None = None,
         referencia: str | None = None,
+        descripcion: str | None = None,
         fecha_pago: date | datetime | None = None,
         id_usuario: int | None = None,
     ):
@@ -273,6 +280,7 @@ class PagoBCVService:
             id_caja=id_caja,
             id_tasa=id_tasa,
             referencia=referencia,
+            descripcion=descripcion,
             fecha_pago=fecha_pago,
             id_usuario=id_usuario,
         )

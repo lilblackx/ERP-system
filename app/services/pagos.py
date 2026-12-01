@@ -72,6 +72,7 @@ class PagoService:
         id_caja: int | None = None,
         id_tasa: int | None = None,
         referencia: str | None = None,
+        descripcion: str | None = None,
         fecha_pago: date | datetime | None = None,
         id_usuario: int | None = None,
     ) -> PagoCobro:
@@ -149,6 +150,7 @@ class PagoService:
             monto_bolivares=(to_decimal(monto_bolivares) if monto_bolivares is not None else None),
             tasa_cambio=to_decimal(tasa_cambio) if tasa_cambio is not None else None,
             referencia=referencia,
+            descripcion=descripcion,
             fecha_pago=fecha_pago,
             creado_por=id_usuario,
         )
@@ -178,6 +180,7 @@ class PagoService:
         id_caja: int | None = None,
         id_tasa: int | None = None,
         referencia: str | None = None,
+        descripcion: str | None = None,
         fecha_pago: date | datetime | None = None,
         id_usuario: int | None = None,
     ) -> PagoCobro:
@@ -195,6 +198,7 @@ class PagoService:
             id_caja=id_caja,
             id_tasa=id_tasa,
             referencia=referencia,
+            descripcion=descripcion,
             fecha_pago=fecha_pago,
             id_usuario=id_usuario,
         )

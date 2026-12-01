@@ -437,6 +437,7 @@ CREATE TABLE dbo.pagos_cobros ( -- Pagos de cobros a clientes vinculados directa
 	[monto_bolivares] DECIMAL(18,2) NULL,
 	[tasa_cambio] DECIMAL(10,2) NULL,
 	[referencia] VARCHAR(100) NULL,
+	[descripcion] VARCHAR(255) NULL,
 	[fecha_pago] DATETIME NOT NULL DEFAULT GETDATE(),
 	[creado_por] BIGINT NULL,
 	CONSTRAINT PK_pagos_cobros PRIMARY KEY ([id_pago_cobro])
@@ -1282,14 +1283,15 @@ BEGIN
 		[monto_bolivares] DECIMAL(18,2),
 		[tasa_cambio] DECIMAL(10,2),
 		[referencia] VARCHAR(100),
+		[descripcion] VARCHAR(255),
 		[fecha_pago] DATETIME,
 		[creado_por] BIGINT
 	);
 
-	INSERT INTO dbo.pagos_cobros ([id_cuenta_por_cobrar], [id_cuenta_bancaria], [id_caja], [id_tasa], [metodo_pago], [moneda], [monto], [monto_moneda_origen], [monto_bolivares], [tasa_cambio], [referencia], [fecha_pago], [creado_por])
-	OUTPUT inserted.[id_pago_cobro], inserted.[id_cuenta_por_cobrar], inserted.[id_cuenta_bancaria], inserted.[id_caja], inserted.[id_tasa], inserted.[monto], inserted.[monto_bolivares], inserted.[tasa_cambio], inserted.[referencia], inserted.[fecha_pago], inserted.[creado_por]
+	INSERT INTO dbo.pagos_cobros ([id_cuenta_por_cobrar], [id_cuenta_bancaria], [id_caja], [id_tasa], [metodo_pago], [moneda], [monto], [monto_moneda_origen], [monto_bolivares], [tasa_cambio], [referencia], [descripcion], [fecha_pago], [creado_por])
+	OUTPUT inserted.[id_pago_cobro], inserted.[id_cuenta_por_cobrar], inserted.[id_cuenta_bancaria], inserted.[id_caja], inserted.[id_tasa], inserted.[monto], inserted.[monto_bolivares], inserted.[tasa_cambio], inserted.[referencia], inserted.[descripcion], inserted.[fecha_pago], inserted.[creado_por]
 	INTO @nuevos
-	SELECT [id_cuenta_por_cobrar], [id_cuenta_bancaria], [id_caja], [id_tasa], [metodo_pago], [moneda], [monto], [monto_moneda_origen], [monto_bolivares], [tasa_cambio], [referencia], ISNULL([fecha_pago], GETDATE()), [creado_por]
+	SELECT [id_cuenta_por_cobrar], [id_cuenta_bancaria], [id_caja], [id_tasa], [metodo_pago], [moneda], [monto], [monto_moneda_origen], [monto_bolivares], [tasa_cambio], [referencia], [descripcion], ISNULL([fecha_pago], GETDATE()), [creado_por]
 	FROM inserted;
 
 	UPDATE c
@@ -1309,7 +1311,7 @@ BEGIN
 		n.[id_tasa],
 		n.[fecha_pago],
 		n.[referencia],
-		'Cobro a cliente: ' + COALESCE(cl.nombre_razon_social, 'Desconocido'),
+		LEFT('Cobro a cliente: ' + COALESCE(cl.nombre_razon_social, 'Desconocido') + ISNULL(' - ' + n.[descripcion], ''), 255),
 		n.[creado_por],
 		GETDATE(),
 		n.[id_pago_cobro]
@@ -1324,7 +1326,7 @@ BEGIN
 	SELECT
 		n.[id_caja],
 		'entrada',
-		'Cobro a cliente: ' + COALESCE(cl.nombre_razon_social, 'Desconocido'),
+		LEFT('Cobro a cliente: ' + COALESCE(cl.nombre_razon_social, 'Desconocido') + ISNULL(' - ' + n.[descripcion], ''), 255),
 		n.[monto],
 		n.[fecha_pago],
 		n.[id_pago_cobro],
