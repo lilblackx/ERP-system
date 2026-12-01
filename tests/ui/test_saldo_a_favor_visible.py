@@ -1,5 +1,5 @@
-"""El saldo a favor tiene que verse: antes de facturar, al terminar, en el detalle de la factura y en los paneles
-(en el papel que recibe el cliente no se imprime). Se aplica solo,
+"""El saldo a favor tiene que verse: antes de facturar y al terminar (en el detalle de la factura y en el papel que
+recibe el cliente no se imprimen las notas aplicadas ni el saldo, solo lo facturado). Se aplica solo,
 asi que nadie debe tener que adivinar de donde salio."""
 
 from datetime import datetime
@@ -110,7 +110,7 @@ def test_el_papel_no_muestra_el_saldo_a_favor(qtbot):
     assert "Saldo a favor" not in html and "NC-000077" not in html and "Neto a pagar" not in html
 
 
-def test_el_detalle_de_la_factura_muestra_la_trazabilidad(qtbot, db_session):
+def test_el_detalle_de_la_factura_muestra_lo_facturado_y_su_saldo_sin_las_notas(qtbot, db_session):
     caso = Caso(db_session)
     caso.facturar(5)
     caso.abonar("200")
@@ -123,8 +123,10 @@ def test_el_detalle_de_la_factura_muestra_la_trazabilidad(qtbot, db_session):
 
     textos = " ".join(lbl.text() for lbl in dialogo.findChildren(QLabel))
     numero = datos["saldo_a_favor_aplicado"][0]["numero_nota_credito"]
-    for dato in (numero, "$100.00", "automática al facturar", caso.admin.nombre_usuario, "Saldo pendiente de esta"):
+    for dato in ("Subtotal", "Total a pagar"):
         assert dato in textos
+    for dato in (numero, "automática al facturar", caso.admin.nombre_usuario, "Saldo pendiente"):
+        assert dato not in textos
 
 
 def test_un_cliente_que_solo_tiene_saldo_a_favor_no_se_muestra_como_pendiente():
