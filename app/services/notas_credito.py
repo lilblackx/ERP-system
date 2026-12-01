@@ -74,6 +74,49 @@ def describir_aplicacion(aplicacion: dict, ya_en_abono: bool = False) -> str:
     return texto
 
 
+def descripcion_abono_saldo_favor(
+    metodo_pago: str | None,
+    cuenta_bancaria: CuentaBancaria | None,
+    monto_bolivares: Decimal | None,
+    tasa_cambio: Decimal | None,
+) -> str:
+    """Como entro el dinero del abono que dejo saldo a favor (cliente con saldo 0 o
+    sobreabono): es el motivo de la nota de credito y aparece en la descripcion del
+    estado de cuenta y en el historial. Transferencia y afines: 'Bs. <monto> - <tasa>
+    - <banco>'; Zelle: 'Zelle <banco>'; Binance: 'USDT'; efectivo: 'Efectivo'. Si la
+    cuenta destino es en dolares no hay equivalente en Bs que mostrar (mismo criterio
+    que _descripcion_abono de reportes.py)."""
+    metodo = (metodo_pago or "").strip().lower()
+    if metodo == "binance":
+        return "USDT"
+    if metodo == "zelle":
+        banco = _nombre_banco_cuenta(cuenta_bancaria)
+        return f"Zelle {banco}" if banco else "Zelle"
+    if metodo == "efectivo":
+        return "Efectivo"
+    banco = _nombre_banco_cuenta(cuenta_bancaria)
+    moneda_cuenta = cuenta_bancaria.moneda if cuenta_bancaria is not None else None
+    partes = []
+    if moneda_cuenta != "USD":
+        if monto_bolivares:
+            partes.append(f"Bs. {float(monto_bolivares):,.2f}")
+        if tasa_cambio is not None:
+            partes.append(f"{float(tasa_cambio):,.2f}")
+    if banco:
+        partes.append(banco)
+    if partes:
+        return " - ".join(partes)
+    return (metodo_pago or "pago").replace("_", " ").capitalize()
+
+
+def _nombre_banco_cuenta(cuenta_bancaria: CuentaBancaria | None) -> str | None:
+    if cuenta_bancaria is None:
+        return None
+    if cuenta_bancaria.banco is not None and cuenta_bancaria.banco.nombre_banco:
+        return cuenta_bancaria.banco.nombre_banco
+    return cuenta_bancaria.numero_cuenta
+
+
 def consultar_aplicaciones_cliente(
     session: Session,
     desde: datetime | None = None,

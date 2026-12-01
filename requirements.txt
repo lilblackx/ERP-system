@@ -1,4 +1,4 @@
-# Pines exactos (C9, checklist de produccion): dos instalaciones en fechas distintas
+}# Pines exactos (C9, checklist de produccion): dos instalaciones en fechas distintas
 # deben traer las mismas versiones. Para reproducibilidad total (incluye dependencias
 # transitivas), usar requirements-lock.txt en vez de este archivo -- ver README.md.
 PySide6==6.11.2

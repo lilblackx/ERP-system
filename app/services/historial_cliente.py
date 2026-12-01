@@ -19,7 +19,7 @@ from app.db.models import (
     PagoCobroBCV,
 )
 from app.services.alcance_vendedor import vendedor_propio
-from app.services.notas_credito import consultar_aplicaciones_cliente, describir_aplicacion
+from app.services.notas_credito import consultar_aplicaciones_cliente
 from app.services.permisos import PermisoDenegadoError, require_permiso
 
 
@@ -287,6 +287,12 @@ def obtener_historial_cliente(session: Session, id_cliente: int, id_usuario: int
     ):
         nc_aplicadas_por_factura.setdefault(aplicacion["id_factura"], []).append(aplicacion)
 
+    # Misma fecha de los pagos del cliente: una nota cuyo dinero ya se resto dentro del
+    # abono que la creo (excedente/sobreabono) se re-suma al cargo de la factura, igual
+    # que en el estado de cuenta del reporte; las demas aplicaciones (manuales, anticipo)
+    # dejan el cargo neto y no se muestran como movimiento.
+    fechas_pago = {p.fecha_pago for p in pagos} | {p.fecha_pago for p in pagos_bcv}
+
     # Obtener notas de crédito disponibles del cliente
     notas_credito = (
         session.query(NotaCreditoCliente)
@@ -375,7 +381,18 @@ def obtener_historial_cliente(session: Session, id_cliente: int, id_usuario: int
         conciliado = sum((c.monto for c in conciliaciones_por_factura.get(factura.id_factura, [])), Decimal("0.00"))
         notas_aplicadas = nc_aplicadas_por_factura.get(factura.id_factura, [])
         # Las revertidas (factura anulada) se listan como constancia, pero ya no abonan nada.
-        nc_aplicado = sum((a["monto"] for a in notas_aplicadas if a["fecha_reversion"] is None), Decimal("0.00"))
+        # Solo las notas del excedente de un abono (su dinero ya esta en la fila del
+        # pago del reporte) se re-suman al cargo; las manuales/anticipo dejan el cargo
+        # neto. El monto de la factura es ese cargo y monto_pagado lo que se le abono
+        # a la vista: la aplicacion no es una fila propia en ninguna de las dos vistas.
+        nc_excedente = sum(
+            (
+                a["monto"]
+                for a in notas_aplicadas
+                if a["fecha_reversion"] is None and a["fecha_pago_origen"] in fechas_pago
+            ),
+            Decimal("0.00"),
+        )
 
         monto_factura = _cargo_de_la_factura(
             factura,
@@ -384,9 +401,12 @@ def obtener_historial_cliente(session: Session, id_cliente: int, id_usuario: int
             pagos_normales,
             pagos_bcv_factura,
             conciliado,
-            nc_aplicado,
+            nc_excedente,
         )
-        pagos_aplicados = pagos_normales + pagos_bcv_factura + conciliado + nc_aplicado  # todo lo abonado
+        # Lo abonado a la vista: pagos, transferencias conciliadas y el excedente de
+        # abonos re-sumado al cargo. Las aplicaciones manuales/anticipo no son abonos
+        # visibles: el saldo de la factura queda igual al saldo_pendiente real.
+        pagos_aplicados = pagos_normales + pagos_bcv_factura + conciliado + nc_excedente
 
         # Saldo corrido: lo que queda por cobrar de las facturas hasta esta, la mas antigua primero.
         saldo_corrido = saldo_corrido_acumulado + monto_factura - pagos_aplicados
@@ -522,32 +542,10 @@ def obtener_historial_cliente(session: Session, id_cliente: int, id_usuario: int
                 }
             )
 
-        # Notas de credito aplicadas a esta factura: abonos que restan del saldo, igual que en el estado de cuenta.
-        for aplicacion in notas_aplicadas:
-            historial.append(
-                {
-                    "tipo_transaccion": "aplicacion_nota_credito",
-                    "id_cuenta": cxc.id_cuenta_por_cobrar if cxc else None,
-                    "id_factura": factura.id_factura,
-                    "id_pago": None,
-                    "id_nota_credito": None,
-                    "numero_factura": aplicacion["numero_nota_credito"] or "",
-                    "fecha": aplicacion["fecha"].strftime("%Y-%m-%d %H:%M") if aplicacion["fecha"] else "",
-                    "fecha_vencimiento": None,
-                    # Negativo: resta del saldo, como un pago. Revertida: en cero, ya volvio a la nota.
-                    "monto": -aplicacion["monto"] if aplicacion["fecha_reversion"] is None else Decimal("0.00"),
-                    "estado_factura": None,
-                    "condicion_pago": None,
-                    "dias_credito": None,
-                    "observaciones": describir_aplicacion(aplicacion),
-                    "metodo_pago": None,
-                    "monto_vuelto": Decimal("0.00"),
-                    "metodo_vuelto": None,
-                    "saldo_corrido": Decimal("0.00"),
-                    "monto_pagado": Decimal("0.00"),
-                    "saldo_factura": Decimal("0.00"),
-                }
-            )
+        # Las notas de credito aplicadas a esta factura NO se listan como movimiento:
+        # su efecto ya esta dentro del monto/monto_pagado de la factura (cargo neto
+        # de las que no son excedente de un abono), igual que en el estado de cuenta
+        # del reporte, donde tampoco generan fila propia.
 
     # Invertir el orden del historial para mostrar de más reciente a más antiguo
     historial.reverse()

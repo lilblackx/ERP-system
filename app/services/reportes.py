@@ -54,7 +54,6 @@ from app.db.models import (
     CuentaPorCobrarOtro,
     CuentaPorPagar,
     CuentaPorPagarOtro,
-    DevolucionNotaCredito,
     FacturaDetalle,
     FacturaVenta,
     Inventario,
@@ -72,7 +71,6 @@ from app.db.models import (
 )
 from app.services.alcance_vendedor import exigir_sin_alcance, vendedor_efectivo
 from app.services.notas_credito import consultar_aplicaciones_cliente as _aplicaciones_nc_cliente
-from app.services.notas_credito import describir_aplicacion, describir_origen_nota
 from app.services.otros_movimientos import ESTADOS_CXC_OTRO
 from app.services.paginacion import paginar
 from app.services.permisos import require_permiso
@@ -2379,46 +2377,16 @@ class ReporteService:
             .filter(NotaCreditoCliente.id_cliente == id_cliente)
             .all()
         )
-        # Devoluciones del saldo a favor (migrations/0106): son una SALIDA real de dinero
-        # (egreso en caja/banco) y en la relacion aparecen como un cargo del cliente.
-        devoluciones_nc = (
-            session.query(
-                DevolucionNotaCredito.id_devolucion,
-                DevolucionNotaCredito.id_nota_credito,
-                DevolucionNotaCredito.monto,
-                DevolucionNotaCredito.metodo_devolucion,
-                DevolucionNotaCredito.fecha_devolucion,
-                NotaCreditoCliente.numero_nota_credito,
-                NotaCreditoCliente.id_factura_origen,
-            )
-            .join(
-                NotaCreditoCliente,
-                NotaCreditoCliente.id_nota_credito == DevolucionNotaCredito.id_nota_credito,
-            )
-            .filter(NotaCreditoCliente.id_cliente == id_cliente)
-            .all()
-        )
-        devuelto_por_nota: dict[int, Decimal] = {}
-        for d in devoluciones_nc:
-            devuelto_por_nota[d.id_nota_credito] = devuelto_por_nota.get(d.id_nota_credito, Decimal("0.00")) + d.monto
         fechas_con_pago = {p.fecha_pago for p in pagos} | {p.fecha_pago for p in pagos_bcv}
+        # Las notas de credito NO son filas del estado de cuenta: su saldo a favor
+        # vive solo en el contador (saldo_a_favor). Lo unico que necesitan las filas
+        # es el excedente de cada abono, que va sumado dentro de la fila del pago.
         excedentes_abono: dict = {}
-        notas_a_favor = []
         for nota in notas_cliente:
             if nota.fecha_pago_origen is not None and nota.fecha_pago_origen in fechas_con_pago:
                 excedentes_abono[nota.fecha_pago_origen] = (
                     excedentes_abono.get(nota.fecha_pago_origen, Decimal("0.00")) + nota.monto
                 )
-            else:
-                # El abono de la fila es el credito otorgado neto de aplicaciones:
-                # saldo_disponible + lo ya devuelto = monto - aplicado. Si quedara en
-                # solo saldo_disponible, la devolucion contaria dos veces (la fila
-                # encoge sola al devolver y ademas sale el cargo de la devolucion).
-                credito_neto = nota.saldo_disponible + devuelto_por_nota.get(nota.id_nota_credito, Decimal("0.00"))
-                if credito_neto > 0:
-                    # Si la NC vinculada no encuentra su abono (p. ej. pago a cliente sin
-                    # deuda, que no genera lineas de pago), cae aqui y se ve como nota a favor.
-                    notas_a_favor.append((nota, credito_neto))
 
         # Sumas por cuenta/factura de una sola pasada: recorrer todos los pagos por cada cuenta era cuadratico (un
         # cliente con 3 500 movimientos tardaba 1,4 s).
@@ -2437,11 +2405,18 @@ class ReporteService:
             conciliado_por_cuenta[c.id_cuenta_por_cobrar] = (
                 conciliado_por_cuenta.get(c.id_cuenta_por_cobrar, Decimal("0.00")) + c.monto
             )
-        # Cada aplicacion reconstruye el cargo de la cuenta de la que bajo: la normal (por factura) o la BCV.
+        # Cada aplicacion reconstruye el cargo de la cuenta de la que bajo: la normal
+        # (por factura) o la BCV. Solo cuentan las notas cuyo dinero YA se resto dentro
+        # del abono que las creo (fecha_pago_origen = fecha de un pago del cliente: el
+        # excedente va sumado en la fila del pago via excedentes_abono). Esas se
+        # re-suman al cargo para que la factura quede a su total. Las demas
+        # aplicaciones (manuales, anticipo) NO se re-suman ni se muestran: el cargo
+        # queda neto de ellas y no hay fila de movimiento -- el saldo a favor solo se
+        # descuenta en el contador, no genera abonos en la relacion.
         nc_por_factura: dict[int, Decimal] = {}
         nc_por_cuenta_bcv: dict[int, Decimal] = {}
         for a in aplicaciones_nc:
-            if a["fecha_reversion"] is not None:
+            if a["fecha_reversion"] is not None or a["fecha_pago_origen"] not in fechas_con_pago:
                 continue
             destino, clave = (
                 (nc_por_factura, a["id_factura"])
@@ -2514,75 +2489,11 @@ class ReporteService:
                     + (f" - {referencia_bancaria}" if referencia_bancaria else ""),
                 }
             )
-        for aplicacion in aplicaciones_nc:
-            revertida = aplicacion["fecha_reversion"] is not None  # solo constancia: no mueve el saldo
-            ya_en_abono = not revertida and aplicacion["fecha_pago_origen"] in fechas_con_pago
-            # Si la fila de un abono de ESTE reporte ya incluye el dinero de la nota, su
-            # aplicacion queda solo como constancia para no contarlo dos veces. Si no hay
-            # tal fila (anticipo de un cliente sin deuda, que no genera lineas de pago, o
-            # abono dejado fuera por los filtros), la aplicacion si baja el saldo. Mismo
-            # criterio que decide arriba si la nota se suma al abono o es fila propia.
-            eventos.append(
-                {
-                    "fecha": aplicacion["fecha"],
-                    "tipo": "Nota de crédito",
-                    "id_factura": aplicacion["id_factura"],
-                    "referencia": aplicacion["numero_nota_credito"],
-                    "cargo": Decimal("0.00"),
-                    "abono": Decimal("0.00") if revertida or ya_en_abono else aplicacion["monto"],
-                    "descripcion": describir_aplicacion(aplicacion, ya_en_abono=ya_en_abono),
-                }
-            )
-        # Las notas a favor no vinculadas a un pago SI bajan el saldo: son credito del
-        # cliente (anulaciones, devoluciones, sobreabonos anteriores a la migracion).
-        # El abono es el saldo_disponible vigente -- lo que aun queda a favor -- y cada
-        # aplicacion posterior tambien cuenta como abono, asi la suma de la fila mas
-        # sus aplicaciones siempre refleja el credito total de la nota. Un saldo
-        # corrido negativo es la forma en que se lee el saldo a favor del cliente.
-        for nota, credito_neto in notas_a_favor:
-            motivo = (nota.motivo or "").strip()
-            if nota.saldo_disponible > 0:
-                descripcion = f"Saldo a favor ${nota.saldo_disponible:,.2f}"
-            else:
-                descripcion = "Nota de crédito"
-            if nota.monto != nota.saldo_disponible:
-                # La fila baja a medida que la nota se usa: se deja a la vista por cuanto nacio.
-                descripcion += f" (nota por ${nota.monto:,.2f})"
-            if nota.fecha_pago_origen is not None:
-                descripcion += f" - {describir_origen_nota(nota.fecha_pago_origen, None, None)}"
-            elif nota.factura_origen is not None:
-                descripcion += f" - {describir_origen_nota(None, nota.factura_origen.numero_factura, None)}"
-            if motivo:
-                descripcion += f" - {motivo}"
-            eventos.append(
-                {
-                    "fecha": nota.fecha_creacion,
-                    "tipo": "Nota de crédito",
-                    "id_factura": nota.id_factura_origen,
-                    "referencia": nota.numero_nota_credito,
-                    "cargo": Decimal("0.00"),
-                    "abono": credito_neto,
-                    "descripcion": descripcion[:255],
-                }
-            )
-        # Devolucion del saldo a favor: es dinero que salio de la empresa hacia el
-        # cliente, asi que va como CARGO (positivo) y sube el saldo corrido -- es la
-        # contrapartida del abono que la nota dejo cuando se creo/aplico.
-        for d in devoluciones_nc:
-            metodo = {"efectivo": "Efectivo", "pago_movil": "Pago móvil", "transferencia": "Transferencia"}.get(
-                d.metodo_devolucion or "", d.metodo_devolucion or ""
-            )
-            eventos.append(
-                {
-                    "fecha": d.fecha_devolucion,
-                    "tipo": "Devolución",
-                    "id_factura": d.id_factura_origen,
-                    "referencia": d.numero_nota_credito,
-                    "cargo": d.monto,
-                    "abono": Decimal("0.00"),
-                    "descripcion": f"Devolución de saldo a favor - {metodo}".strip(" -"),
-                }
-            )
+        # Las notas de credito y sus devoluciones no generan fila propia: el estado de
+        # cuenta solo muestra transacciones reales (facturas, pagos y conciliaciones).
+        # El efecto de la nota va dentro del cargo de la factura (las del excedente de
+        # un abono) o neto en el cargo (las manuales/anticipo), y el saldo a favor
+        # disponible se reporta aparte en saldo_a_favor.
         eventos.sort(key=lambda e: e["fecha"])
 
         desde_dt = datetime.combine(fecha_desde, time.min) if fecha_desde else None

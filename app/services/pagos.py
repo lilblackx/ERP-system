@@ -29,7 +29,7 @@ from app.services.db_utils import (
     traducir_error_trigger,
 )
 from app.services.moneda_cuentas import tasa_del_abono
-from app.services.notas_credito import NotaCreditoService
+from app.services.notas_credito import NotaCreditoService, descripcion_abono_saldo_favor
 from app.services.paginacion import paginar, paginar_lista
 from app.services.permisos import require_permiso
 from app.services.tesoreria import BancoService, CajaService
@@ -758,15 +758,21 @@ class PagoService:
                 cliente = session.get(Cliente, id_cliente)
                 if cliente is None:
                     raise ValueError("Cliente no encontrado")
+                cuenta_destino = cuenta_bancaria if id_cuenta_bancaria is not None else None
                 nota_credito = NotaCreditoService._crear_nota_credito_cliente(
                     session,
                     id_cliente=id_cliente,
                     id_factura_origen=None,
                     monto=saldo_restante,
-                    motivo=(
-                        f"Abono sin facturas pendientes - {metodo_pago}"
-                        if sin_deuda
-                        else f"Sobreabono por pago en exceso - {metodo_pago}"
+                    # El motivo es la descripcion del saldo a favor: como entro el
+                    # dinero (Bs./tasa/banco, Zelle, USDT), no un texto generico.
+                    motivo=descripcion_abono_saldo_favor(
+                        metodo_pago,
+                        cuenta_destino,
+                        (saldo_restante * tasa_cambio).quantize(Decimal("0.01"))
+                        if tasa_cambio
+                        else None,
+                        tasa_cambio,
                     ),
                     id_usuario=id_usuario,
                     # Vinculo con el abono: el estado de cuenta suma este monto a la
