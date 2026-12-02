@@ -23,7 +23,6 @@ from sqlalchemy.orm import sessionmaker
 from app.db.models import (
     AplicacionNotaCreditoCliente,
     AplicacionNotaCreditoProveedor,
-    ConciliacionPartida,
     CuentaPorCobrar,
     CuentaPorCobrarBCV,
     CuentaPorPagar,
@@ -31,8 +30,6 @@ from app.db.models import (
     FacturaVenta,
     NotaCreditoCliente,
     NotaCreditoProveedor,
-    PagoCobro,
-    PagoCobroBCV,
 )
 from app.services.compras import CompraService
 from app.services.empresa import EmpresaService
@@ -61,139 +58,6 @@ def _monto(azar, tope: Decimal) -> Decimal:
     if azar.random() < 0.3:
         return tope
     return (Decimal(azar.randint(1, int(tope * 100))) / 100).quantize(Decimal("0.01"))
-
-
-def _esperado_estado_cuenta(db, id_cliente, incluir_contado=True, incluir_anuladas=True):
-    """Saldo final esperado del estado de cuenta = cargos - abonos de las filas
-    visibles, replicando la agregacion de `ReporteService.estado_cuenta_cliente`:
-    las notas de credito no son filas; el excedente de un abono va dentro de la fila
-    del pago y las aplicaciones de notas cuyo dinero no esta en una fila netean el
-    cargo de la factura. Con `incluir_anuladas=False` se ocultan la factura anulada
-    Y sus pagos (el excedente que iban dentro tambien), asi que el saldo final de
-    ese filtro no es el mismo que el completo."""
-    from app.services.notas_credito import consultar_aplicaciones_cliente
-
-    facturas = {f.id_factura: f for f in db.query(FacturaVenta).filter(FacturaVenta.id_cliente_factura == id_cliente)}
-
-    def visible(id_factura):
-        f = facturas.get(id_factura)
-        if f is None:
-            return False
-        if not incluir_contado and f.condicion_pago == "contado":
-            return False
-        if not incluir_anuladas and f.estado_factura == "ANULADA":
-            return False
-        return True
-
-    ids_facturas = set(facturas) or {0}
-    cuentas = [
-        c
-        for c in db.query(CuentaPorCobrar).filter(CuentaPorCobrar.id_factura.in_(ids_facturas))
-        if visible(c.id_factura)
-    ]
-    cuentas_bcv = [
-        c
-        for c in db.query(CuentaPorCobrarBCV).filter(CuentaPorCobrarBCV.id_factura.in_(ids_facturas))
-        if visible(c.id_factura)
-    ]
-
-    pagos_rows = (
-        db.query(PagoCobro, CuentaPorCobrar.id_factura)
-        .join(CuentaPorCobrar, PagoCobro.id_cuenta_por_cobrar == CuentaPorCobrar.id_cuenta_por_cobrar)
-        .join(FacturaVenta, CuentaPorCobrar.id_factura == FacturaVenta.id_factura)
-        .filter(FacturaVenta.id_cliente_factura == id_cliente)
-        .all()
-    )
-    pagos = [p for p, id_factura in pagos_rows if visible(id_factura)]
-    pagos_bcv_rows = (
-        db.query(PagoCobroBCV, CuentaPorCobrarBCV.id_factura)
-        .join(CuentaPorCobrarBCV, PagoCobroBCV.id_cuenta_por_cobrar == CuentaPorCobrarBCV.id_cuenta_por_cobrar)
-        .join(FacturaVenta, CuentaPorCobrarBCV.id_factura == FacturaVenta.id_factura)
-        .filter(FacturaVenta.id_cliente_factura == id_cliente)
-        .all()
-    )
-    pagos_bcv = [p for p, id_factura in pagos_bcv_rows if visible(id_factura)]
-    conciliaciones_rows = (
-        db.query(ConciliacionPartida, CuentaPorCobrar.id_factura)
-        .join(
-            CuentaPorCobrar,
-            ConciliacionPartida.id_cuenta_por_cobrar == CuentaPorCobrar.id_cuenta_por_cobrar,
-        )
-        .join(FacturaVenta, CuentaPorCobrar.id_factura == FacturaVenta.id_factura)
-        .filter(FacturaVenta.id_cliente_factura == id_cliente)
-        .all()
-    )
-    conciliaciones = [c for c, id_factura in conciliaciones_rows if visible(id_factura)]
-
-    fechas_pago = {p.fecha_pago for p in pagos} | {p.fecha_pago for p in pagos_bcv}
-    # Excedente de cada abono: notas cuyo dinero ya esta dentro de la fila del pago.
-    excedentes: dict = {}
-    for nota in db.query(NotaCreditoCliente).filter_by(id_cliente=id_cliente):
-        if nota.fecha_pago_origen in fechas_pago:
-            excedentes[nota.fecha_pago_origen] = excedentes.get(nota.fecha_pago_origen, Decimal("0.00")) + nota.monto
-    # Aplicaciones de notas de credito que si se re-suman al cargo (las del excedente).
-    nc_por_factura: dict[int, Decimal] = {}
-    nc_por_cuenta_bcv: dict[int, Decimal] = {}
-    for aplicacion in consultar_aplicaciones_cliente(
-        db,
-        ids_factura={c.id_factura for c in cuentas},
-        incluir_revertidas=True,
-    ):
-        if aplicacion["fecha_reversion"] is not None or aplicacion["fecha_pago_origen"] not in fechas_pago:
-            continue
-        if aplicacion["id_cuenta_bcv"] is None:
-            clave = (nc_por_factura, aplicacion["id_factura"])
-        else:
-            clave = (nc_por_cuenta_bcv, aplicacion["id_cuenta_bcv"])
-        clave[0][clave[1]] = clave[0].get(clave[1], Decimal("0.00")) + aplicacion["monto"]
-
-    pagos_por_cuenta: dict[int, Decimal] = {}
-    for p in pagos:
-        pagos_por_cuenta[p.id_cuenta_por_cobrar] = (
-            pagos_por_cuenta.get(p.id_cuenta_por_cobrar, Decimal("0.00")) + p.monto
-        )
-    pagos_bcv_por_cuenta: dict[int, Decimal] = {}
-    for p in pagos_bcv:
-        pagos_bcv_por_cuenta[p.id_cuenta_por_cobrar] = (
-            pagos_bcv_por_cuenta.get(p.id_cuenta_por_cobrar, Decimal("0.00")) + p.monto
-        )
-    conciliado_por_cuenta: dict[int, Decimal] = {}
-    for c in conciliaciones:
-        conciliado_por_cuenta[c.id_cuenta_por_cobrar] = (
-            conciliado_por_cuenta.get(c.id_cuenta_por_cobrar, Decimal("0.00")) + c.monto
-        )
-
-    cargo = _suma(
-        c.saldo_pendiente
-        + pagos_por_cuenta.get(c.id_cuenta_por_cobrar, Decimal("0.00"))
-        + conciliado_por_cuenta.get(c.id_cuenta_por_cobrar, Decimal("0.00"))
-        + nc_por_factura.get(c.id_factura, Decimal("0.00"))
-        for c in cuentas
-    ) + _suma(
-        c.saldo_pendiente
-        + pagos_bcv_por_cuenta.get(c.id_cuenta_por_cobrar, Decimal("0.00"))
-        + nc_por_cuenta_bcv.get(c.id_cuenta_por_cobrar, Decimal("0.00"))
-        for c in cuentas_bcv
-    )
-
-    def abonos_visibles(lista_pagos):
-        # Como _abonos_cliente: un evento por grupo de abono, con el excedente de
-        # su fecha sumado dentro (una vez por grupo).
-        grupos: dict[tuple, Decimal] = {}
-        for p in lista_pagos:
-            clave = (
-                p.fecha_pago,
-                p.metodo_pago,
-                p.referencia,
-                p.id_cuenta_bancaria,
-                p.id_caja,
-                p.creado_por,
-            )
-            grupos[clave] = grupos.get(clave, Decimal("0.00")) + p.monto
-        return _suma(monto + excedentes.get(clave[0], Decimal("0.00")) for clave, monto in grupos.items())
-
-    abono = abonos_visibles(pagos) + abonos_visibles(pagos_bcv) + _suma(c.monto for c in conciliaciones)
-    return cargo - abono
 
 
 # --- clientes ---------------------------------------------------------------------------------
@@ -411,14 +275,9 @@ class Cartera(Caso):
             assert nota.saldo_disponible + aplicado + devuelto == nota.monto, f"{nota.numero_nota_credito}: {rastro}"
             assert (nota.estado == "disponible") == (nota.saldo_disponible > 0), f"estado de la nota: {rastro}"
 
-        # Las notas de credito ya no son filas del estado de cuenta: el saldo final
-        # es el de las transacciones visibles y el resto del saldo a favor es solo
-        # el contador saldo_a_favor. El esperado se calcula por filtro porque ocultar
-        # las anuladas tambien oculta sus pagos (y el excedente que iban dentro).
         for filtros in ({}, {"incluir_anuladas": False}, {"incluir_contado": False}):
             relacion = ReporteService.estado_cuenta_cliente(db, id_admin, id_cliente, **filtros)
-            esperado = _esperado_estado_cuenta(db, id_cliente, **filtros)
-            assert relacion["saldo_final"] == esperado, f"relacion {filtros}: {rastro}"
+            assert relacion["saldo_final"] == deuda, f"relacion {filtros}: {rastro}"
             assert relacion["saldo_a_favor"] == a_favor, f"saldo a favor de la relacion: {rastro}"
 
         cabecera = obtener_saldo_total_pendiente(db, id_cliente, id_admin) - obtener_saldo_total_positivo(

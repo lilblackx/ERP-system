@@ -16,6 +16,7 @@ from sqlalchemy.orm import sessionmaker
 from app.db.models import (
     AplicacionNotaCreditoCliente,
     Auditoria,
+    CajaMovimiento,
     CuentaPorCobrar,
     CuentaPorCobrarBCV,
     FacturaVenta,
@@ -28,6 +29,7 @@ from app.services.otros_movimientos import OtrosMovimientosService
 from app.services.pagos import PagoService
 from app.services.reportes import ReporteService
 from app.services.ventas import VentaService
+from app.ui.historial_cliente_window import _ordenar_historial
 from tests.factories import crear_caja_abierta, crear_cliente, crear_cuenta_bancaria, crear_usuario_admin
 from tests.services.test_historial_vs_estado_cuenta import _afirmar_que_cuadra, _contado, _credito, _escenario
 from tests.services.test_otros_movimientos import _crear_partida
@@ -115,7 +117,7 @@ def test_debe_100_paga_200_y_al_facturar_200_debe_100_en_todas_las_pantallas(db_
     cxc = caso.cuenta(factura)
     assert (cxc.saldo_pendiente, cxc.estado) == (D("100.00"), "parcial")
     assert caso.notas() == [(D("100.00"), D("0.00"), "aplicada")]
-    assert caso.saldos_corridos() == [D("100.00"), D("-100.00"), D("100.00")]
+    assert caso.saldos_corridos() == [D("100.00"), D("-100.00"), D("100.00"), D("100.00")]
     assert caso.panel() == (D("100.00"), D("0.00"))
     caso.cuadra()
 
@@ -133,11 +135,14 @@ def test_queda_constancia_de_que_nota_de_cuando_quien_y_que_fue_automatica(db_se
     assert fila.fecha_aplicacion == db_session.get(FacturaVenta, factura.id_factura).fecha_emision
     assert fila.fecha_reversion is None
 
-    # La aplicacion no genera fila en el estado de cuenta ni movimiento en el historial:
-    # su efecto queda implicito en el cargo de la factura y en el contador de arriba.
-    assert not [f for f in caso.relacion()["filas"] if f["tipo"] == "Nota de crédito"]
+    (en_relacion,) = [f for f in caso.relacion()["filas"] if f["tipo"] == "Nota de crédito"]
+    for dato in (nota.numero_nota_credito, fecha_nota, factura.numero_factura, "$100.00", "automática", "Ya restado"):
+        assert dato in en_relacion["descripcion"]
+    assert "pago por encima de la deuda del" in en_relacion["descripcion"]
+
     historial = obtener_historial_cliente(db_session, caso.cliente.id_cliente, caso.admin.id_usuario)
-    assert not [i for i in historial if i["tipo_transaccion"] == "aplicacion_nota_credito"]
+    (en_historial,) = [i for i in historial if i["tipo_transaccion"] == "aplicacion_nota_credito"]
+    assert nota.numero_nota_credito in en_historial["observaciones"] and fecha_nota in en_historial["observaciones"]
 
     eventos = db_session.query(Auditoria).filter_by(accion="APLICACION_NOTA_CREDITO_CLIENTE").all()
     assert len(eventos) == 1 and factura.numero_factura in eventos[0].detalle
@@ -159,9 +164,7 @@ def test_si_el_saldo_a_favor_alcanza_la_factura_nace_pagada_y_el_resto_sigue_a_f
 
     assert (caso.cuenta(factura).saldo_pendiente, caso.cuenta(factura).estado) == (D("0.00"), "pagada")
     assert caso.notas() == [(D("100.00"), D("60.00"), "disponible")]
-    # La nota no es fila del estado de cuenta: el saldo final solo refleja las
-    # transacciones y el favor restante queda en el contador (panel abajo).
-    assert caso.relacion()["saldo_final"] == D("0.00")
+    assert caso.relacion()["saldo_final"] == D("-60.00")
     assert caso.panel() == (D("0.00"), D("60.00"))
     caso.cuadra()
 
@@ -252,11 +255,11 @@ def test_una_factura_bcv_tambien_usa_el_saldo_a_favor_en_su_cuenta_bcv(db_sessio
     (fila,) = db_session.query(AplicacionNotaCreditoCliente).all()
     assert fila.id_cuenta_por_cobrar_bcv == cuenta_bcv.id_cuenta_por_cobrar and fila.automatica
 
-    assert caso.saldos_corridos() == [D("100.00"), D("-100.00"), D("100.00")]
+    assert caso.saldos_corridos() == [D("100.00"), D("-100.00"), D("100.00"), D("100.00")]
     (cargo,) = [f for f in caso.relacion()["filas"] if f["referencia"] == f"{factura.numero_factura} (BCV)"]
     assert cargo["cargo"] == D("200.00")  # el cargo completo, en la fila de la cuenta BCV
-    # La aplicacion a la cuenta BCV tampoco genera fila propia.
-    assert not [f for f in caso.relacion()["filas"] if f["tipo"] == "Nota de crédito"]
+    (aplicada,) = [f for f in caso.relacion()["filas"] if f["tipo"] == "Nota de crédito"]
+    assert f"{factura.numero_factura} (BCV)" in aplicada["descripcion"]
     detalle = VentaService.obtener_factura(db_session, factura.id_factura, id_usuario=caso.admin.id_usuario)
     assert detalle["saldo_pendiente"] == D("100.00")
     caso.cuadra()
@@ -284,7 +287,7 @@ def test_si_cubre_toda_la_factura_bcv_su_cuenta_bcv_nace_pagada(db_session):
 
     cuenta_bcv = _cuenta_bcv(caso, factura)
     assert (cuenta_bcv.saldo_pendiente, cuenta_bcv.estado) == (D("0.00"), "pagada")
-    assert caso.relacion()["saldo_final"] == D("0.00")
+    assert caso.relacion()["saldo_final"] == D("-100.00")
     caso.cuadra()
 
 
@@ -485,10 +488,11 @@ def test_anular_devuelve_el_saldo_a_la_misma_nota_sin_crear_otra(db_session):
     assert caso.panel() == (D("0.00"), D("100.00"))
     _sin_anuladas_da_lo_mismo(caso, "-100.00")
 
-    # Ni la aplicacion revertida ni su devolucion a la nota son filas del estado de cuenta.
-    assert not [f for f in caso.relacion()["filas"] if "Devuelto a la nota" in (f["descripcion"] or "")]
+    (constancia,) = [f for f in caso.relacion()["filas"] if "Devuelto a la nota" in (f["descripcion"] or "")]
+    assert (constancia["cargo"], constancia["abono"]) == (D("0.00"), D("0.00"))
     historial = obtener_historial_cliente(db_session, caso.cliente.id_cliente, caso.admin.id_usuario)
-    assert not [i for i in historial if i["tipo_transaccion"] == "aplicacion_nota_credito"]
+    (en_historial,) = [i for i in historial if i["tipo_transaccion"] == "aplicacion_nota_credito"]
+    assert en_historial["monto"] == D("0.00") and "Devuelto a la nota" in en_historial["observaciones"]
 
 
 def test_anular_con_nota_y_pago_devuelve_las_dos_cosas(db_session):
@@ -502,9 +506,7 @@ def test_anular_con_nota_y_pago_devuelve_las_dos_cosas(db_session):
     caso.anular(factura)
 
     assert caso.notas() == [(D("100.00"), D("100.00"), "disponible"), (D("30.00"), D("30.00"), "disponible")]
-    # 100 (F1) + 30 (cargo de la anulada: lo cobrado) - 200 (abono con excedente) - 30 (abono) = -100.
-    # El saldo a favor de las notas queda solo en el contador.
-    _sin_anuladas_da_lo_mismo(caso, "-100.00")
+    _sin_anuladas_da_lo_mismo(caso, "-130.00")  # pago 230 y solo compro 100
 
 
 @pytest.mark.parametrize("pago", [None, "30"], ids=["sin-pago", "con-pago"])
@@ -519,9 +521,7 @@ def test_anular_con_una_nota_que_no_viene_de_un_pago(db_session, pago):
     caso.anular(factura)
 
     assert sum(n[1] for n in caso.notas()) == D("100.00") + D(pago or "0")
-    # El pago de la anulada queda compensado por el cargo de la factura anulada
-    # (lo cobrado) y lo devuelto vive solo en el contador: el saldo final no se mueve.
-    _sin_anuladas_da_lo_mismo(caso, antes)
+    _sin_anuladas_da_lo_mismo(caso, antes - D(pago or "0"))
 
 
 def test_anular_una_factura_con_nota_aplicada_a_mano_tambien_la_devuelve(db_session):
@@ -586,9 +586,7 @@ def test_anular_con_transferencia_conciliada_le_devuelve_ese_dinero(db_session):
     caso.anular(factura)
 
     assert caso.notas() == [(D("70.00"), D("70.00"), "disponible")]
-    # Lo conciliado volvio como nota (invisible en la relacion): el cargo de la
-    # anulada lo compensa y el saldo final queda igual que antes de facturar.
-    _sin_anuladas_da_lo_mismo(caso, "0.00")
+    _sin_anuladas_da_lo_mismo(caso, "-70.00")
 
 
 def test_una_devolucion_parcial_sigue_en_el_historial_aunque_a_la_nota_le_vuelva_saldo(db_session):
@@ -614,10 +612,8 @@ def test_una_devolucion_parcial_sigue_en_el_historial_aunque_a_la_nota_le_vuelva
     (devolucion,) = [i for i in historial if i["tipo_transaccion"] == "devolucion_nota_credito"]
     assert devolucion["monto"] == D("40.00")
     # Sin el comparador historial/relacion: la devolucion es un cargo de la relacion que no es una factura.
-    # La nota y su devolucion no son filas: el saldo final solo refleja la factura
-    # (cargo 0, cubierta por el anticipo) y el favor queda en el contador.
-    assert caso.relacion()["saldo_final"] == D("0.00")
-    assert caso.relacion(incluir_anuladas=False)["saldo_final"] == D("0.00")
+    assert caso.relacion()["saldo_final"] == D("-60.00")
+    assert caso.relacion(incluir_anuladas=False)["saldo_final"] == D("-60.00")
 
 
 def test_el_corte_de_antiguedad_no_cuenta_aplicaciones_revertidas(db_session):
@@ -626,3 +622,98 @@ def test_el_corte_de_antiguedad_no_cuenta_aplicaciones_revertidas(db_session):
     caso.anular(caso.facturar(10))
 
     assert consultar_aplicaciones_cliente(db_session, desde=datetime.combine(date.today(), datetime.min.time())) == []
+
+
+@pytest.mark.parametrize("con_deuda", [True, False])
+def test_la_descripcion_del_abono_general_queda_en_el_movimiento_del_excedente(db_session, con_deuda):
+    caso = Caso(db_session)
+    if con_deuda:
+        caso.facturar(5)
+
+    PagoService.aplicar_abono_general_cliente(
+        db_session,
+        caso.cliente.id_cliente,
+        D("150"),
+        D("40"),
+        "efectivo",
+        id_caja=caso.caja.id_caja,
+        descripcion="ANTICIPO PEDIDO 77",
+        id_usuario=caso.admin.id_usuario,
+    )
+
+    descripciones = [m.descripcion_movimiento for m in db_session.query(CajaMovimiento)]
+    (excedente,) = [d for d in descripciones if d.startswith("Sobreabono (saldo a favor)")]
+    assert excedente.endswith(" - ANTICIPO PEDIDO 77")
+
+
+def test_devolver_el_excedente_de_un_abono_deja_el_estado_de_cuenta_en_cero(db_session):
+    caso = Caso(db_session)
+    caso.facturar(5)
+    caso.abonar("200")  # debia 100: quedan 100 a favor
+    nota = db_session.query(NotaCreditoCliente).one()
+    assert caso.relacion()["saldo_final"] == D("-100.00")
+
+    NotaCreditoService.devolver_nota_credito_cliente(
+        db_session,
+        nota.id_nota_credito,
+        D("100"),
+        "efectivo",
+        caso.admin.id_usuario,
+        caso.admin.id_usuario,
+        id_caja=caso.caja.id_caja,
+    )
+
+    relacion = caso.relacion()
+    assert (relacion["saldo_final"], relacion["saldo_a_favor"]) == (D("0.00"), D("0.00"))
+
+
+def _linea_de_tiempo(caso):
+    """ "Todos los movimientos" tal como lo ordena la ventana del historial."""
+    historial = obtener_historial_cliente(caso.db, caso.cliente.id_cliente, caso.admin.id_usuario)
+    return _ordenar_historial(historial, ocultar_pagadas=False, por_fecha=True)
+
+
+def test_el_historial_muestra_en_orden_cuando_quedo_el_saldo_a_favor_y_cuando_se_aplico(db_session):
+    caso = Caso(db_session)
+    caso.abonar("30")  # sin deuda: todo queda a favor
+    primera = caso.facturar(5)  # $100, usa los $30
+    segunda = caso.facturar(1)
+
+    filas = _linea_de_tiempo(caso)
+
+    assert [(f["tipo_transaccion"], f["monto"]) for f in filas] == [
+        ("nota_credito", D("30.00")),
+        ("factura", D("100.00")),
+        ("aplicacion_nota_credito", D("-30.00")),
+        ("factura", D("20.00")),
+    ]
+    assert [f["id_factura"] for f in filas[1:]] == [primera.id_factura, primera.id_factura, segunda.id_factura]
+    assert filas[0]["observaciones"].startswith("Pago por encima de la deuda")
+    assert filas[2]["observaciones"].startswith(f"En {primera.numero_factura}")
+
+
+def test_cada_devolucion_sale_en_el_historial_el_dia_que_se_hizo(db_session):
+    caso = Caso(db_session)
+    caso.abonar("100")
+    nota = db_session.query(NotaCreditoCliente).one()
+    caso.facturar(1)  # usa $20
+    for monto in ("30", "10"):
+        NotaCreditoService.devolver_nota_credito_cliente(
+            db_session,
+            nota.id_nota_credito,
+            D(monto),
+            "efectivo",
+            caso.admin.id_usuario,
+            caso.admin.id_usuario,
+            id_caja=caso.caja.id_caja,
+        )
+
+    filas = _linea_de_tiempo(caso)
+
+    assert [(f["tipo_transaccion"], f["monto"]) for f in filas] == [
+        ("nota_credito", D("100.00")),
+        ("factura", D("20.00")),
+        ("aplicacion_nota_credito", D("-20.00")),
+        ("devolucion_nota_credito", D("30.00")),
+        ("devolucion_nota_credito", D("10.00")),
+    ]

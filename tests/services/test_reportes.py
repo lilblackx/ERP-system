@@ -2173,10 +2173,11 @@ def test_estado_cuenta_cliente_sobreabono_muestra_el_pago_exacto_y_saldo_a_favor
     assert [f["tipo"] for f in resultado["filas"]] == ["Factura", "Factura", "Pago"]
 
 
-def test_estado_cuenta_cliente_devolucion_de_saldo_a_favor_no_genera_filas(db_session):
-    """Ni la nota de credito ni su devolucion son filas del estado de cuenta: la
-    relacion solo muestra transacciones (factura/pago) y el saldo a favor vive en el
-    contador. La devolucion sigue registrada en historial y en tesoreria."""
+def test_estado_cuenta_cliente_devolucion_de_saldo_a_favor_sale_como_cargo(db_session):
+    """Devolver parte del saldo a favor al cliente es una salida real de dinero:
+    la relacion la muestra como un cargo 'Devolución' y la nota sigue mostrando el
+    credito otorgado completo (saldo disponible + lo devuelto), no solo lo que
+    queda a favor -- si no, la devolucion contaria dos veces."""
     admin = crear_usuario_admin(db_session)
     cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
     caja = crear_caja(db_session)
@@ -2205,9 +2206,16 @@ def test_estado_cuenta_cliente_devolucion_de_saldo_a_favor_no_genera_filas(db_se
         db_session, id_usuario=admin.id_usuario, id_cliente=cliente.id_cliente
     )
 
-    assert [f["tipo"] for f in resultado["filas"]] == ["Factura"]
-    assert resultado["saldo_final"] == Decimal("100.00")
-    # El favor vigente es 20 (30 de nota - 10 devueltos).
+    devoluciones = [f for f in resultado["filas"] if f["tipo"] == "Devolución"]
+    assert len(devoluciones) == 1
+    assert devoluciones[0]["cargo"] == Decimal("10.00")
+    assert devoluciones[0]["abono"] == Decimal("0.00")
+    assert devoluciones[0]["referencia"] == nota.numero_nota_credito
+    notas = [f for f in resultado["filas"] if f["tipo"] == "Nota de crédito"]
+    assert len(notas) == 1
+    assert notas[0]["abono"] == Decimal("-30.00")
+    # Factura 100 - credito 30 + devolucion 10 = 80; el favor vigente es 20.
+    assert resultado["saldo_final"] == Decimal("80.00")
     assert resultado["saldo_a_favor"] == Decimal("20.00")
 
 
@@ -2218,9 +2226,8 @@ def test_estado_cuenta_cliente_devolucion_de_saldo_a_favor_no_genera_filas(db_se
 )
 def test_estado_cuenta_cliente_anticipo_sin_deuda_aplicado_despues_no_deja_deuda(db_session, servicio_abono):
     """Un anticipo de un cliente sin deuda no genera lineas de pago: su dinero solo existe en la nota de credito.
-    Al aplicarla a una factura posterior la aplicacion NO es fila propia: el cargo de la factura queda neto y el
-    saldo final cuadra igual -- si el cargo contara el total sin el descargo, el estado de cuenta le cobraria al
-    cliente una factura que ya pago con su anticipo. El anticipo que sobre no es fila: queda en el contador."""
+    Al aplicarla a una factura posterior, la aplicacion TIENE que contar como abono; si cuenta cero, el estado de
+    cuenta le cobra al cliente una factura que ya pago."""
     admin = crear_usuario_admin(db_session)
     cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
     caja = crear_caja(db_session)
@@ -2239,9 +2246,7 @@ def test_estado_cuenta_cliente_anticipo_sin_deuda_aplicado_despues_no_deja_deuda
     _factura_a_credito(db_session, admin, cliente, "60.00", vence)  # consume 60 del anticipo al emitirse
 
     parcial = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)
-    # La factura quedo cubierta por el anticipo: cargo neto en cero y ninguna fila
-    # de nota -- los $40 que sobran viven solo en el contador de saldo a favor.
-    assert parcial["saldo_final"] == Decimal("0.00")
+    assert parcial["saldo_final"] == Decimal("-40.00")
     assert parcial["saldo_a_favor"] == Decimal("40.00")
 
     _factura_a_credito(db_session, admin, cliente, "40.00", vence)
@@ -2249,13 +2254,7 @@ def test_estado_cuenta_cliente_anticipo_sin_deuda_aplicado_despues_no_deja_deuda
     completo = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)
     assert completo["saldo_final"] == Decimal("0.00")
     assert completo["saldo_a_favor"] == Decimal("0.00")
-    # Las dos facturas quedaron cubiertas por el anticipo: su cargo queda en cero
-    # (la nota no es fila ni abono -- el saldo a favor solo vive en el contador).
-    assert [(f["cargo"], f["abono"]) for f in completo["filas"]] == [
-        (Decimal("0.00"), Decimal("0.00")),
-        (Decimal("0.00"), Decimal("0.00")),
-    ]
-    assert sum(f["abono"] for f in completo["filas"]) == Decimal("0.00")
+    assert sum(f["abono"] for f in completo["filas"]) == Decimal("-100.00")
 
 
 def test_estado_cuenta_cliente_aplicar_el_excedente_de_un_sobreabono_no_lo_cuenta_dos_veces(db_session):
@@ -2496,15 +2495,12 @@ def test_estado_cuenta_cliente_factura_anulada_con_pago_se_marca_como_anulada(db
     )
 
     filas = resultado["filas"]
-    # Solo transacciones: la factura anulada (marcada) y su pago. La nota de credito
-    # del pago devuelto ya no es fila: su saldo a favor queda en el contador.
-    assert [f["tipo"] for f in filas] == ["Factura", "Pago"]
+    assert [f["tipo"] for f in filas] == ["Factura", "Pago", "Nota de crédito"]
     assert filas[0]["referencia"] == f"{factura.numero_factura} (anulada)"
     assert "anulada" in filas[0]["descripcion"].lower()
-    assert filas[1]["abono"] == Decimal("-30.00")
-    # Cargo de la anulada (lo cobrado) 30 - pago 30 = 0; la deuda viva es cero.
-    assert resultado["saldo_final"] == Decimal("0.00")
-    assert resultado["saldo_a_favor"] == Decimal("30.00")
+    # El pago de $30 quedo como nota de credito: saldo corrido negativo = saldo a favor.
+    assert filas[2]["abono"] == Decimal("-30.00")
+    assert resultado["saldo_final"] == Decimal("-30.00")
 
 
 def test_estado_cuenta_cliente_factura_conciliada_con_banco_muestra_el_total_y_la_conciliacion(db_session):
@@ -2685,7 +2681,7 @@ def test_el_estado_de_cuenta_no_depende_de_la_bitacora_de_auditoria(db_session):
     db_session.commit()
     despues = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)
 
-    assert [f["tipo"] for f in antes["filas"]] == ["Factura"]
+    assert [f["tipo"] for f in antes["filas"]] == ["Factura", "Nota de crédito"]
     assert despues["filas"] == antes["filas"] and despues["saldo_final"] == antes["saldo_final"] == Decimal("40.00")
 
 
@@ -2705,20 +2701,21 @@ def test_estado_cuenta_cliente_sin_anuladas_oculta_la_factura_anulada_y_sus_pago
         db_session, id_usuario=admin.id_usuario, id_cliente=cliente.id_cliente, incluir_anuladas=False
     )
 
-    # La anulacion deja una nota de credito con saldo a favor: ya no es fila en
-    # ninguno de los dos reportes (solo vive en el contador saldo_a_favor).
-    db_session.query(NotaCreditoCliente).filter_by(id_cliente=cliente.id_cliente).one()
+    # La anulacion deja una nota de credito con saldo a favor: sale como fila
+    # informativa en ambos reportes (no es parte de la factura anulada).
+    nc = db_session.query(NotaCreditoCliente).filter_by(id_cliente=cliente.id_cliente).one()
     assert {f["referencia"] for f in con["filas"]} == {
         viva.numero_factura,
         f"{anulada.numero_factura} (anulada)",
         anulada.numero_factura,
+        nc.numero_nota_credito,
     }
     assert [(f["tipo"], f["referencia"]) for f in sin["filas"]] == [
         ("Factura", viva.numero_factura),
+        ("Nota de crédito", nc.numero_nota_credito),
     ]
-    # 70 (factura viva) + 30 (cargo de la anulada) - 30 (su pago) = 70
-    assert (con["saldo_final"], sin["saldo_final"]) == (Decimal("70.00"), Decimal("70.00"))
-    assert (con["saldo_a_favor"], sin["saldo_a_favor"]) == (Decimal("30.00"), Decimal("30.00"))
+    # 70 (factura viva) + 30 (cargo de la anulada) - 30 (su pago) - 30 (NC a favor) = 40
+    assert (con["saldo_final"], sin["saldo_final"]) == (Decimal("40.00"), Decimal("40.00"))
     assert con["incluir_anuladas"] is True and sin["incluir_anuladas"] is False
 
 
@@ -2756,21 +2753,20 @@ def test_estado_cuenta_cliente_factura_bcv_anulada_con_pago_sale_marcada_y_sus_p
         db_session, id_usuario=admin.id_usuario, id_cliente=cliente.id_cliente, incluir_anuladas=False
     )
 
-    # La anulacion deja una nota de credito con saldo a favor: ya no es fila en
-    # ninguno de los dos reportes (solo vive en el contador saldo_a_favor).
-    db_session.query(NotaCreditoCliente).filter_by(id_cliente=cliente.id_cliente).one()
+    # La anulacion deja una nota de credito con saldo a favor: fila informativa
+    # incluso en el reporte "sin anuladas" (el saldo a favor es real).
+    nc = db_session.query(NotaCreditoCliente).filter_by(id_cliente=cliente.id_cliente).one()
     assert [(f["tipo"], f["referencia"]) for f in con["filas"]] == [
         ("Factura", f"{factura.numero_factura} (BCV) (anulada)"),
         ("Pago", f"{factura.numero_factura} (BCV)"),
+        ("Nota de crédito", nc.numero_nota_credito),
     ]
     assert con["filas"][0]["cargo"] == Decimal("40.00")
     assert con["filas"][1]["abono"] == Decimal("-40.00")
-    # 40 (cargo) - 40 (pago) = 0; el favor de la anulacion queda solo en el contador.
-    assert con["saldo_final"] == Decimal("0.00")
-    assert con["saldo_a_favor"] == Decimal("40.00")
-    assert sin["filas"] == []
-    assert sin["saldo_final"] == Decimal("0.00")
-    assert sin["saldo_a_favor"] == Decimal("40.00")
+    # 40 (cargo) - 40 (pago) - 40 (NC a favor de la anulacion) = -40: saldo a favor.
+    assert con["saldo_final"] == Decimal("-40.00")
+    assert [(f["tipo"], f["referencia"]) for f in sin["filas"]] == [("Nota de crédito", nc.numero_nota_credito)]
+    assert sin["saldo_final"] == Decimal("-40.00")
 
 
 # --- cobros_del_periodo ---------------------------------------------------------------
@@ -4185,9 +4181,7 @@ def test_estado_cuenta_cliente_incluye_facturas_y_pagos_bcv(db_session):
     assert resultado["saldo_final"] == total_bcv - Decimal("25.00")
 
 
-def test_estado_cuenta_cliente_no_muestra_las_notas_de_credito_aplicadas(db_session):
-    """La nota aplicada no es fila ni abono: la factura queda por su cargo neto y el
-    saldo a favor solo se descuenta en el contador."""
+def test_estado_cuenta_cliente_muestra_las_notas_de_credito_aplicadas(db_session):
     admin = crear_usuario_admin(db_session)
     cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
     factura = _factura_a_credito(db_session, admin, cliente, "100.00", date.today() + timedelta(days=10))
@@ -4201,9 +4195,10 @@ def test_estado_cuenta_cliente_no_muestra_las_notas_de_credito_aplicadas(db_sess
 
     resultado = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)
 
-    assert [f["tipo"] for f in resultado["filas"]] == ["Factura"]
-    assert resultado["filas"][0]["cargo"] == Decimal("70.00")  # neto: total menos la nota aplicada
-    assert resultado["filas"][0]["abono"] == Decimal("0.00")
+    assert [f["tipo"] for f in resultado["filas"]] == ["Factura", "Nota de crédito"]
+    assert resultado["filas"][0]["cargo"] == Decimal("100.00")  # el monto original, no el saldo tras la nota
+    assert resultado["filas"][1]["abono"] == Decimal("-30.00")
+    assert resultado["filas"][1]["referencia"] == nota.numero_nota_credito
     assert resultado["saldo_final"] == Decimal("70.00")
 
 
@@ -4234,7 +4229,7 @@ def test_estado_cuenta_cliente_cada_fila_trae_el_id_de_su_factura(db_session):
 
     filas = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)["filas"]
 
-    assert {f["tipo"] for f in filas} == {"Factura", "Pago"}
+    assert {f["tipo"] for f in filas} == {"Factura", "Pago", "Nota de crédito"}
     assert all(f["id_factura"] == factura.id_factura for f in filas)
 
 

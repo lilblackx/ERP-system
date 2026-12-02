@@ -11,7 +11,6 @@ sumando mal (p. ej. una tabla que terminaba en $160 con su cabecera en $130).
 
 from decimal import Decimal
 
-from app.db.models import DevolucionNotaCredito, NotaCreditoCliente
 from app.services.historial_cliente import (
     obtener_historial_cliente,
     obtener_saldo_total_pendiente,
@@ -82,74 +81,26 @@ def _facturas(historial):
     return [i for i in historial if i["tipo_transaccion"] == "factura"]
 
 
-def _fechas_de_pago(db, id_cliente):
-    """Fechas de los pagos del cliente (normales y BCV): el estado de cuenta mete el
-    excedente de un abono dentro de la fila de su pago; se usa el mismo criterio."""
-    from app.db.models import CuentaPorCobrar, CuentaPorCobrarBCV, FacturaVenta, PagoCobro, PagoCobroBCV
-
-    fechas = {
-        p.fecha_pago
-        for p in db.query(PagoCobro)
-        .join(CuentaPorCobrar, PagoCobro.id_cuenta_por_cobrar == CuentaPorCobrar.id_cuenta_por_cobrar)
-        .join(FacturaVenta, CuentaPorCobrar.id_factura == FacturaVenta.id_factura)
-        .filter(FacturaVenta.id_cliente_factura == id_cliente)
-    }
-    fechas |= {
-        p.fecha_pago
-        for p in db.query(PagoCobroBCV)
-        .join(CuentaPorCobrarBCV, PagoCobroBCV.id_cuenta_por_cobrar == CuentaPorCobrarBCV.id_cuenta_por_cobrar)
-        .join(FacturaVenta, CuentaPorCobrarBCV.id_factura == FacturaVenta.id_factura)
-        .filter(FacturaVenta.id_cliente_factura == id_cliente)
-    }
-    return fechas
-
-
 def _afirmar_que_cuadra(db, admin, id_cliente):
     """Lo que tiene que cumplirse SIEMPRE entre el historial y el estado de cuenta del mismo cliente."""
     historial, reporte = _historial_y_reporte(db, admin, id_cliente)
     facturas = _facturas(historial)
 
     pendiente = obtener_saldo_total_pendiente(db, id_cliente, admin.id_usuario)
-    # El estado de cuenta solo muestra transacciones: el saldo a favor del excedente
-    # de un pago sigue restando via el saldo corrido (su dinero esta en la fila del
-    # pago); el resto (anulaciones, notas manuales, anticipos, devoluciones) solo vive
-    # en el contador -- la fila del pago ya se compenso con el cargo de la anulada.
-    fechas_pago = _fechas_de_pago(db, id_cliente)
-    notas_y = [
-        n for n in db.query(NotaCreditoCliente).filter_by(id_cliente=id_cliente) if n.fecha_pago_origen in fechas_pago
-    ]
-    ids_y = {n.id_nota_credito for n in notas_y}
-    favor_en_filas = sum((n.saldo_disponible for n in notas_y if n.saldo_disponible > 0), Decimal("0.00")) + sum(
-        (
-            d.monto
-            for d in db.query(DevolucionNotaCredito).filter(DevolucionNotaCredito.id_nota_credito.in_(ids_y or {0}))
-        ),
-        Decimal("0.00"),
-    )
+    favor = obtener_saldo_total_positivo(db, id_cliente, admin.id_usuario)
 
-    # 1. El historial muestra la DEUDA; el estado de cuenta muestra la posicion de las
-    #    filas: deuda menos el saldo a favor que si esta dentro de una fila (el del
-    #    excedente de un pago).
+    # 1. El historial muestra la DEUDA; el estado de cuenta muestra la posicion neta:
+    #    deuda menos saldo a favor (puede quedar negativa cuando el cliente tiene
+    #    credito a su favor).
     assert facturas[0]["saldo_corrido"] == pendiente
-    assert reporte["saldo_final"] == pendiente - favor_en_filas
+    assert reporte["saldo_final"] == pendiente - favor
 
-    # 2. Lo cargado y lo abonado suman lo mismo: las dos vistas muestran el cargo de
-    #    la factura (neto de las notas que no son excedente de un pago) y los mismos
-    #    abonos visibles.
+    # 2. Lo cargado y lo abonado suman lo mismo. Los abonos del reporte son negativos
+    #    y ademas incluyen el saldo a favor vigente (NC sin aplicar) y el excedente
+    #    dentro del pago exacto: son credito que el historial no cuenta como abono.
     assert sum(f["monto"] for f in facturas) == sum(f["cargo"] for f in reporte["filas"])
-    # El estado de cuenta lleva dentro de la fila del pago el excedente que el abono
-    # dejo como nota de credito: hay que sumarlo para comparar con el historial.
-    excedentes = sum(
-        (
-            n.monto
-            for n in db.query(NotaCreditoCliente).filter_by(id_cliente=id_cliente)
-            if n.fecha_pago_origen in fechas_pago
-        ),
-        Decimal("0.00"),
-    )
-    abonos = sum(-i["monto"] for i in historial if i["tipo_transaccion"] == "pago") + excedentes
-    abonos_reporte = sum(-f["abono"] for f in reporte["filas"])
-    assert abonos == abonos_reporte
+    abonos = sum(-i["monto"] for i in historial if i["tipo_transaccion"] in ("pago", "aplicacion_nota_credito"))
+    assert abonos + favor == -sum(f["abono"] for f in reporte["filas"])
 
     # 3. Cada factura trae lo que se le abono y lo que le queda, y el saldo corrido es la suma de lo que queda.
     acumulado = Decimal("0.00")
@@ -164,9 +115,9 @@ def _afirmar_que_cuadra(db, admin, id_cliente):
 # -- Lo que fallaba ----------------------------------------------------------------------------------------------
 
 
-def test_una_nota_de_credito_aplicada_baja_el_saldo_sin_generar_movimiento(db_session):
+def test_una_nota_de_credito_aplicada_baja_el_saldo_y_sale_como_abono(db_session):
     """Dos facturas ($100 y $60) y una nota de $30 aplicada a la segunda: el reporte termina en $130 y el historial
-    tambien, pero la aplicacion ya no sale como fila -- queda implicita en el cargo neto de la factura."""
+    terminaba en $160 con su cabecera en $130."""
     db = db_session
     admin, vendedor, producto, cliente = _escenario(db)
     f1 = _credito(db, admin, vendedor, producto, cliente, 5)
@@ -187,18 +138,15 @@ def test_una_nota_de_credito_aplicada_baja_el_saldo_sin_generar_movimiento(db_se
 
     assert reporte["saldo_final"] == Decimal("130.00")
     fila_f2 = next(f for f in _facturas(historial) if f["id_factura"] == f2.id_factura)
-    # Cargo neto de la nota aplicada (no es excedente de un pago): la factura se
-    # muestra por lo que realmente queda debiendo, sin fila de movimiento aparte.
     assert (fila_f2["monto"], fila_f2["monto_pagado"], fila_f2["saldo_factura"]) == (
+        Decimal("60.00"),
         Decimal("30.00"),
-        Decimal("0.00"),
         Decimal("30.00"),
     )
-    # Ni en el historial ni en el estado de cuenta la aplicacion es una fila propia.
-    assert not [i for i in historial if i["tipo_transaccion"] == "aplicacion_nota_credito"]
-    (fila_reporte_f2,) = [f for f in reporte["filas"] if f["id_factura"] == f2.id_factura]
-    assert (fila_reporte_f2["cargo"], fila_reporte_f2["abono"]) == (Decimal("30.00"), Decimal("0.00"))
-    assert not [f for f in reporte["filas"] if f["tipo"] == "Nota de crédito"]
+    (aplicacion,) = [i for i in historial if i["tipo_transaccion"] == "aplicacion_nota_credito"]
+    assert aplicacion["numero_factura"] == nota.numero_nota_credito
+    assert aplicacion["id_factura"] == f2.id_factura
+    assert aplicacion["monto"] == Decimal("-30.00")  # abono: resta, como un pago
 
 
 def test_una_nota_disponible_sigue_siendo_saldo_a_favor_y_no_cambia_lo_que_se_debe(db_session):
@@ -216,9 +164,8 @@ def test_una_nota_disponible_sigue_siendo_saldo_a_favor_y_no_cambia_lo_que_se_de
 
     historial, reporte = _afirmar_que_cuadra(db, admin, cliente.id_cliente)
 
-    # 100 de deuda; la nota disponible NO es fila del estado de cuenta: solo baja el
-    # contador de saldo a favor (sigue viendose en el historial como nota_credito).
-    assert reporte["saldo_final"] == Decimal("100.00")
+    # 100 de deuda - 20 de saldo a favor = 80 de posicion neta.
+    assert reporte["saldo_final"] == Decimal("80.00")
     assert obtener_saldo_total_positivo(db, cliente.id_cliente, admin.id_usuario) == Decimal("20.00")
     assert [i["monto"] for i in historial if i["tipo_transaccion"] == "nota_credito"] == [Decimal("20.00")]
 
@@ -234,9 +181,8 @@ def test_una_factura_anulada_con_pago_sale_como_en_el_reporte_neto_cero(db_sessi
 
     historial, reporte = _afirmar_que_cuadra(db, admin, cliente.id_cliente)
 
-    # 40 de deuda; la NC de la anulacion ya no es fila: su credito queda solo en el
-    # contador de saldo a favor (el pago de la anulada sigue mostrando su abono).
-    assert reporte["saldo_final"] == Decimal("40.00")
+    # 40 de deuda - 100 de saldo a favor (la NC de la anulacion) = -60.
+    assert reporte["saldo_final"] == Decimal("-60.00")
     anulada = next(f for f in _facturas(historial) if f["id_factura"] == contado.id_factura)
     assert anulada["estado_factura"] == "ANULADA"
     assert (anulada["monto"], anulada["monto_pagado"], anulada["saldo_factura"]) == (

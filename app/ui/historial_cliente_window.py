@@ -201,7 +201,9 @@ def _filas_historial_para_exportar(
     if vista == VISTA_PAGOS:
         # "Solo pagos" muestra cada abono como un solo monto, no una fila por factura.
         historial = agrupar_pagos_solidos(historial)
-    historial = _ordenar_historial(historial, _ocultar_facturas_pagadas(vista, ocultar_pagadas))
+    historial = _ordenar_historial(
+        historial, _ocultar_facturas_pagadas(vista, ocultar_pagadas), por_fecha=vista == VISTA_TODOS
+    )
     filas = []
     for item in historial:
         tipo = item["tipo_transaccion"]
@@ -235,7 +237,7 @@ def _filas_historial_para_exportar(
                 monto_para_vista(item, vista),
                 item["monto_pagado"] if es_factura else None,
                 item["saldo_factura"] if es_factura else None,
-                None if tipo in ("pago", "aplicacion_nota_credito") else item["saldo_corrido"],
+                None if tipo in _TIPOS_SIN_SALDO_CORRIDO else item["saldo_corrido"],
             ]
         )
     return filas
@@ -261,8 +263,44 @@ def _ocultar_facturas_pagadas(vista: str, ocultar_pagadas: bool) -> bool:
     return ocultar_pagadas and vista == VISTA_TODOS
 
 
-def _ordenar_historial(historial: list, ocultar_pagadas: bool) -> list:
-    """Orden de la tabla del historial:
+# Filas que no son una factura: no tienen saldo corrido propio.
+_TIPOS_SIN_SALDO_CORRIDO = ("pago", "nota_credito", "aplicacion_nota_credito", "devolucion_nota_credito")
+
+# Desempate de dos movimientos del mismo instante: la causa antes que su efecto.
+_ORDEN_MISMO_INSTANTE = {
+    "factura": 0,
+    "pago": 1,
+    "nota_credito": 2,
+    "aplicacion_nota_credito": 3,
+    "devolucion_nota_credito": 4,
+}
+
+
+def _momento(item: dict) -> datetime:
+    if item.get("momento"):
+        return item["momento"]
+    try:
+        return datetime.strptime(item["fecha"], "%Y-%m-%d %H:%M")
+    except ValueError:
+        return datetime.min
+
+
+def _orden_por_fecha(historial: list) -> list:
+    """Linea de tiempo, de lo mas antiguo a lo mas reciente. Un abono a una factura nunca sale antes que ella."""
+    emision = {i["id_factura"]: _momento(i) for i in historial if i["tipo_transaccion"] == "factura"}
+
+    def clave(item):
+        momento = _momento(item)
+        if item["tipo_transaccion"] in ("pago", "aplicacion_nota_credito"):
+            momento = max(momento, emision.get(item["id_factura"], momento))
+        return momento, _ORDEN_MISMO_INSTANTE[item["tipo_transaccion"]]
+
+    return sorted(historial, key=clave)
+
+
+def _ordenar_historial(historial: list, ocultar_pagadas: bool, por_fecha: bool = False) -> list:
+    """Orden de la tabla del historial. Con `por_fecha` ("Todos los movimientos") cada fila va en su fecha. En las
+    demas vistas:
 
     - Los abonos/pagos realizados y las facturas ya liquidadas quedan arriba, en su lugar
       cronologico (los abonos ya no bajan junto a su factura).
@@ -273,6 +311,8 @@ def _ordenar_historial(historial: list, ocultar_pagadas: bool) -> list:
     """
     if ocultar_pagadas:
         historial = [item for item in historial if item["tipo_transaccion"] != "factura" or item["saldo_factura"] > 0]
+    if por_fecha:
+        return _orden_por_fecha(historial)
     ids_pendientes = {
         item["id_factura"]
         for item in historial
@@ -843,7 +883,8 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
                 (6, f["saldo"], der),
             ):
                 # Abono y saldo pueden ser negativos (abonos negativos / saldo a favor).
-                item = QTableWidgetItem(formatear_usd(valor) if valor else "")
+                # Cargo y abono en cero quedan en blanco; un saldo en cero se muestra.
+                item = QTableWidgetItem(formatear_usd(valor) if valor or col == 6 else "")
                 item.setTextAlignment(align)
                 if col == 6:
                     font = item.font()
@@ -868,7 +909,11 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
         if self._vista == VISTA_PAGOS:
             historial = agrupar_pagos_solidos(historial)
         self._poblar_tabla(
-            _ordenar_historial(historial, _ocultar_facturas_pagadas(self._vista, self.chk_ocultar_pagadas.isChecked()))
+            _ordenar_historial(
+                historial,
+                _ocultar_facturas_pagadas(self._vista, self.chk_ocultar_pagadas.isChecked()),
+                por_fecha=self._vista == VISTA_TODOS,
+            )
         )
         if self._vista == VISTA_PAGOS:
             self.lbl_total_pagado.setText(f"TOTAL PAGADO : $ {float(total_pagado(self._historial)):,.2f}")
@@ -1041,6 +1086,7 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
             # Observaciones
             item_observaciones = QTableWidgetItem(item["observaciones"] or "")
             item_observaciones.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            item_observaciones.setToolTip(item["observaciones"] or "")  # la columna suele cortar el texto
             self.tabla.setItem(fila, 7, item_observaciones)
 
             # Monto: positivo para facturas; los abonos van en negativo (restan del saldo) salvo en la vista
@@ -1077,9 +1123,7 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
             self.tabla.setItem(fila, 10, item_saldo_factura)
 
             # Saldo Corrido (no aplica a un abono suelto)
-            saldo_corrido = (
-                "—" if tipo in ("pago", "aplicacion_nota_credito") else f"${float(item['saldo_corrido']):,.2f}"
-            )
+            saldo_corrido = "—" if tipo in _TIPOS_SIN_SALDO_CORRIDO else f"${float(item['saldo_corrido']):,.2f}"
             item_corrido = QTableWidgetItem(saldo_corrido)
             item_corrido.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             if item["saldo_corrido"] > 0:

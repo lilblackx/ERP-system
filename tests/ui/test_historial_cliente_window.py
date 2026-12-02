@@ -49,24 +49,34 @@ def _item(tipo, id_factura, numero, monto, **extra):
 
 # Orden de pantalla (mas reciente arriba): abono, factura 2 con abono, nota de credito, factura 1.
 HISTORIAL = [
-    _item("pago", 2, "FV-2", "-40.00"),
+    _item("pago", 2, "FV-2", "-40.00", fecha="2026-11-06 10:00"),
     _item(
         "factura",
         2,
         "FV-2",
         "100.00",
+        fecha="2026-11-05 10:00",
         monto_pagado=Decimal("40.00"),
         saldo_factura=Decimal("60.00"),
         saldo_corrido=Decimal("60.00"),
     ),
-    _item("nota_credito", 1, "NC-1", "15.00", saldo_corrido=Decimal("15.00"), estado_factura="disponible"),
-    _item("pago", 1, "FV-1", "-25.00"),
-    _item("pago", 1, "FV-1", "-10.00"),
+    _item(
+        "nota_credito",
+        1,
+        "NC-1",
+        "15.00",
+        fecha="2026-11-04 10:00",
+        saldo_corrido=Decimal("15.00"),
+        estado_factura="disponible",
+    ),
+    _item("pago", 1, "FV-1", "-25.00", fecha="2026-11-03 10:00"),
+    _item("pago", 1, "FV-1", "-10.00", fecha="2026-11-02 10:00"),
     _item(
         "factura",
         1,
         "FV-1",
         "50.00",
+        fecha="2026-11-01 09:00",
         monto_pagado=Decimal("35.00"),
         saldo_factura=Decimal("15.00"),
         saldo_corrido=Decimal("15.00"),
@@ -94,11 +104,11 @@ def _elegir_vista(win, vista):
     win.vista_combo.setCurrentIndex(win.vista_combo.findData(vista))
 
 
-def test_por_defecto_muestra_todos_los_movimientos_con_pendientes_abajo(ventana):
-    """Vista por defecto "Todos los movimientos": abonos y notas arriba en su lugar;
-    solo las facturas pendientes (FV-2 y FV-1, ambas con saldo) bajan al final."""
+def test_por_defecto_muestra_todos_los_movimientos_en_orden_de_fecha(ventana):
+    """Vista por defecto "Todos los movimientos": cada fila en su fecha, la mas antigua primero; las facturas
+    pendientes no se mueven al final."""
     assert ventana._vista == VISTA_TODOS
-    assert _tipos(ventana) == ["Abono", "Nota Crédito", "Abono", "Abono", "Factura", "Factura"]
+    assert _tipos(ventana) == ["Factura", "Abono", "Abono", "Nota Crédito", "Factura", "Abono"]
     assert not ventana.lbl_total_pagado.isVisible()
 
 
@@ -109,7 +119,15 @@ def test_la_vista_facturas_sigue_ocultando_los_abonos(ventana):
 
 @pytest.fixture
 def ventana_con_pagada(qtbot, monkeypatch):
-    pagada = _item("factura", 3, "FV-3", "20.00", monto_pagado=Decimal("20.00"), saldo_factura=Decimal("0.00"))
+    pagada = _item(
+        "factura",
+        3,
+        "FV-3",
+        "20.00",
+        fecha="2026-11-04 12:00",
+        monto_pagado=Decimal("20.00"),
+        saldo_factura=Decimal("0.00"),
+    )
     historial = [*HISTORIAL, pagada]
     monkeypatch.setattr(hw, "obtener_historial_cliente", lambda session, id_cliente, id_usuario: historial)
     monkeypatch.setattr(hw, "obtener_saldo_total_pendiente", lambda session, id_cliente, id_usuario: Decimal("75.00"))
@@ -127,16 +145,15 @@ def _numeros(win):
 
 
 def test_por_defecto_la_factura_pagada_se_ve_con_la_marca_pagada(ventana_con_pagada):
-    """Vista por defecto: la pagada (FV-3) aparece entre los movimientos, marcada PAGADA, y las pendientes
-    siguen al final sin marca."""
+    """Vista por defecto: la pagada (FV-3) aparece en su fecha, marcada PAGADA, y las pendientes sin marca."""
     win = ventana_con_pagada
     col_estado = COLS_HISTORIAL.index("Estado")
 
-    assert _tipos(win) == ["Abono", "Nota Crédito", "Abono", "Abono", "Factura", "Factura", "Factura"]
+    assert _tipos(win) == ["Factura", "Abono", "Abono", "Nota Crédito", "Factura", "Factura", "Abono"]
     assert _numeros(win)[4] == "FV-3"
     assert win.tabla.item(4, col_estado).text() == "✓ PAGADA"
     assert win.tabla.item(5, col_estado).text() == "EMITIDA"  # FV-2, pendiente
-    assert win.tabla.item(6, col_estado).text() == "EMITIDA"  # FV-1, pendiente
+    assert win.tabla.item(0, col_estado).text() == "EMITIDA"  # FV-1, pendiente
     assert not win.chk_ocultar_pagadas.isChecked()
 
 
@@ -145,7 +162,7 @@ def test_ocultar_facturas_pagadas_quita_solo_las_liquidadas(ventana_con_pagada):
 
     win.chk_ocultar_pagadas.setChecked(True)
 
-    assert _tipos(win) == ["Abono", "Nota Crédito", "Abono", "Abono", "Factura", "Factura"]
+    assert _tipos(win) == ["Factura", "Abono", "Abono", "Nota Crédito", "Factura", "Abono"]
     assert "FV-3" not in _numeros(win)
 
     win.chk_ocultar_pagadas.setChecked(False)
@@ -170,19 +187,20 @@ def test_la_vista_facturas_lista_todas_las_facturas_y_deja_inactiva_la_casilla(v
 def test_la_factura_muestra_cuanto_se_pago_y_cuanto_falta_aunque_los_abonos_esten_ocultos(ventana):
     col_pagado, col_saldo = COLS_HISTORIAL.index("Pagado"), COLS_HISTORIAL.index("Saldo Factura")
 
-    # En la vista por defecto (todos) las facturas pendientes son las filas 4 y 5.
+    # En la vista por defecto (todos) las facturas son las filas 0 (FV-1) y 4 (FV-2).
     assert ventana.tabla.item(4, col_pagado).text() == "$40.00"  # FV-2
     assert ventana.tabla.item(4, col_saldo).text() == "$60.00"
-    assert ventana.tabla.item(5, col_pagado).text() == "$35.00"  # FV-1
-    assert ventana.tabla.item(0, col_pagado).text() == "—"  # el abono no lleva pagado/saldo
+    assert ventana.tabla.item(0, col_pagado).text() == "$35.00"  # FV-1
+    assert ventana.tabla.item(1, col_pagado).text() == "—"  # el abono no lleva pagado/saldo
 
 
 def test_todos_los_movimientos_muestra_todo_con_los_abonos_en_negativo(ventana):
     _elegir_vista(ventana, VISTA_TODOS)
 
-    # Los abonos quedan arriba en su lugar; solo las facturas pendientes bajan al final.
-    assert _tipos(ventana) == ["Abono", "Nota Crédito", "Abono", "Abono", "Factura", "Factura"]
-    assert ventana.tabla.item(0, COLS_HISTORIAL.index("Monto")).text() == "$-40.00"
+    assert _tipos(ventana) == ["Factura", "Abono", "Abono", "Nota Crédito", "Factura", "Abono"]
+    assert ventana.tabla.item(5, COLS_HISTORIAL.index("Monto")).text() == "$-40.00"
+    # Lo que no es factura no lleva saldo corrido.
+    assert ventana.tabla.item(3, COLS_HISTORIAL.index("Saldo Corrido")).text() == "—"
 
 
 def test_solo_pagos_muestra_los_abonos_en_positivo_y_el_total(ventana):
@@ -359,18 +377,17 @@ def test_es_factura_pagada_excluye_pendientes_anuladas_y_otros_tipos():
 
 
 def test_el_detalle_sale_de_los_datos_de_la_fila_no_de_su_posicion(ventana, monkeypatch):
-    """Con la vista por defecto las pendientes van al final (filas 4 y 5) y los abonos
-    arriba. El detalle sale de los datos guardados en la fila, no de su posicion."""
+    """El detalle sale de los datos guardados en la fila, no de su posicion en la lista recibida."""
     avisos = []
     monkeypatch.setattr(hw.MessageBox, "information", staticmethod(lambda *a, **k: avisos.append(a)))
 
-    ventana.tabla.selectRow(5)
+    ventana.tabla.selectRow(0)
     assert ventana._fila_seleccionada_id_factura() == 1  # FV-1
 
     ventana.tabla.selectRow(4)
     assert ventana._fila_seleccionada_id_factura() == 2  # FV-2
 
-    ventana.tabla.selectRow(1)  # nota de credito: no abre factura
+    ventana.tabla.selectRow(3)  # nota de credito: no abre factura
     assert ventana._fila_seleccionada_id_factura() is None
     assert avisos
 
@@ -399,7 +416,15 @@ def test_la_exportacion_sigue_la_vista(_sin_bd):
 
 
 def test_la_exportacion_marca_las_facturas_pagadas_y_respeta_ocultar(monkeypatch):
-    pagada = _item("factura", 3, "FV-3", "20.00", monto_pagado=Decimal("20.00"), saldo_factura=Decimal("0.00"))
+    pagada = _item(
+        "factura",
+        3,
+        "FV-3",
+        "20.00",
+        fecha="2026-11-04 12:00",
+        monto_pagado=Decimal("20.00"),
+        saldo_factura=Decimal("0.00"),
+    )
     monkeypatch.setattr(hw, "obtener_historial_cliente", lambda session, id_cliente, id_usuario: [*HISTORIAL, pagada])
     col_estado, col_num = COLS_HISTORIAL.index("Estado"), COLS_HISTORIAL.index("N° Factura/Nota")
 
@@ -439,7 +464,7 @@ def test_el_excel_de_facturas_trae_pagado_y_saldo_y_el_titulo_indica_la_vista(_s
     datos = filas[cabecera + 1 :]
     assert [f[0] for f in datos] == ["Nota Crédito", "Factura", "Factura"]  # sin abonos, pendientes al final
     col_pagado, col_saldo = COLS_HISTORIAL.index("Pagado"), COLS_HISTORIAL.index("Saldo Factura")
-    assert (datos[1][col_pagado], datos[1][col_saldo]) == (40, 60)  # FV-2, numeros no texto
+    assert (datos[2][col_pagado], datos[2][col_saldo]) == (40, 60)  # FV-2, numeros no texto
 
 
 # --- Estado de cuenta: doble clic abre el detalle solo en las filas de factura ----------
