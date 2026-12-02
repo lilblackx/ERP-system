@@ -1548,3 +1548,24 @@ def test_cartera_por_cliente_muestra_el_saldo_a_favor_de_sus_notas_y_no_la_copia
     fila = next(f for f in filas if f["id_cliente"] == cliente.id_cliente)
     assert fila["saldo_total"] == Decimal("20.00")
     assert fila["saldo_favor"] == Decimal("7.50")
+
+
+@pytest.mark.parametrize("metodo", ["zelle", "binance"])
+def test_registrar_pago_proveedor_desde_cuenta_en_dolares(db_session, metodo):
+    cxp, admin = _crear_cxp(db_session, Decimal("80.00"))
+    cuenta = crear_cuenta_bancaria(db_session, saldo_total_banco=Decimal("500.00"), moneda="USD")
+
+    pago = PagoService.registrar_pago_proveedor(
+        db_session,
+        id_cuenta_por_pagar=cxp.id_cuenta,
+        monto=Decimal("30.00"),
+        metodo_pago=metodo,
+        id_cuenta_bancaria=cuenta.id_cuenta,
+        id_usuario=admin.id_usuario,
+    )
+
+    assert pago.id_pago_proveedor is not None
+    db_session.refresh(cxp)
+    db_session.refresh(cuenta)
+    assert (cxp.saldo_pendiente, cxp.estado) == (Decimal("50.00"), "parcial")
+    assert (cuenta.saldo_total_banco, cuenta.saldo_total_banco_bs) == (Decimal("470.00"), Decimal("0.00"))

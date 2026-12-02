@@ -791,3 +791,23 @@ def test_unidad_vendida_sobre_su_precio_si_genera_comision(db_session):
 
     comision = db_session.query(ComisionFactura).filter_by(id_vendedor=vendedor.id_vendedor).one()
     assert comision.monto_comision == Decimal("3.00")
+
+
+@pytest.mark.parametrize("metodo", ["zelle", "binance"])
+def test_pagar_comisiones_desde_cuenta_en_dolares(db_session, metodo):
+    admin = crear_usuario_admin(db_session)
+    vendedor = crear_vendedor(db_session)
+    _crear_comisiones_liberadas(db_session, vendedor, admin, [(Decimal("1.00"), Decimal("2.00"), Decimal("1"))])
+    cuenta = crear_cuenta_bancaria(db_session, saldo_total_banco=Decimal("500.00"), moneda="USD")
+
+    pago = PagoComisionService.pagar_comisiones_vendedor(
+        db_session,
+        id_vendedor=vendedor.id_vendedor,
+        metodo_pago=metodo,
+        id_cuenta_bancaria=cuenta.id_cuenta,
+        id_usuario=admin.id_usuario,
+    )
+
+    assert pago.monto == Decimal("1.00")
+    db_session.refresh(cuenta)
+    assert cuenta.saldo_total_banco == Decimal("499.00")
