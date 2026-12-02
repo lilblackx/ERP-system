@@ -664,3 +664,30 @@ def test_listar_agrupadas_bcv_el_saldo_total_suma_todas_las_paginas_y_respeta_el
     assert segunda["saldo_total_general"] == total
     assert filtrado["saldo_total_general"] == filtrado["items"][0].saldo_pendiente
     assert listar(busqueda="no existe")["saldo_total_general"] == Decimal("0.00")
+
+
+@pytest.mark.parametrize("con_deuda", [True, False])
+def test_la_descripcion_del_abono_general_bcv_queda_en_el_movimiento_del_excedente(db_session, con_deuda):
+    admin = crear_usuario_admin(db_session)
+    if con_deuda:
+        _, cuenta, cliente = _emitir_credito_bcv(db_session, admin)
+        monto = cuenta.saldo_pendiente + Decimal("15.00")
+    else:
+        cliente = crear_cliente(db_session)
+        monto = Decimal("15.00")
+    caja = _caja_abierta(db_session, admin)
+
+    PagoBCVService.aplicar_abono_general_cliente_bcv(
+        db_session,
+        id_cliente=cliente.id_cliente,
+        monto_abono=monto,
+        tasa_cambio=Decimal("40.00"),
+        metodo_pago="efectivo",
+        id_caja=caja.id_caja,
+        descripcion="ANTICIPO PEDIDO 77",
+        id_usuario=admin.id_usuario,
+    )
+
+    descripciones = [m.descripcion_movimiento for m in db_session.query(CajaMovimiento)]
+    (excedente,) = [d for d in descripciones if d.startswith("Sobreabono BCV")]
+    assert excedente.endswith(" - ANTICIPO PEDIDO 77")

@@ -761,7 +761,10 @@ class PagoBCVService:
                 # El excedente tambien entro a la caja/cuenta (queda como saldo a favor
                 # del cliente en la nota de credito) -- si no se registra, la caja/banco
                 # quedaria corta por esa diferencia.
-                descripcion_sobreabono = f"Sobreabono BCV (saldo a favor) de {cliente.nombre_razon_social}"[:255]
+                descripcion_sobreabono = f"Sobreabono BCV (saldo a favor) de {cliente.nombre_razon_social}"
+                if descripcion:
+                    descripcion_sobreabono += f" - {descripcion}"
+                descripcion_sobreabono = descripcion_sobreabono[:255]
                 if id_cuenta_bancaria is not None:
                     BancoService._registrar_ingreso_excedente(
                         session,

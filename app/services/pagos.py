@@ -785,7 +785,10 @@ class PagoService:
                     fecha_pago_origen=fecha_pago_abono,
                 )
                 nota_credito_id = nota_credito.id_nota_credito
-                descripcion_sobreabono = f"Sobreabono (saldo a favor) de {cliente.nombre_razon_social}"[:255]
+                descripcion_sobreabono = f"Sobreabono (saldo a favor) de {cliente.nombre_razon_social}"
+                if descripcion:
+                    descripcion_sobreabono += f" - {descripcion}"
+                descripcion_sobreabono = descripcion_sobreabono[:255]
                 if id_cuenta_bancaria is not None:
                     BancoService._registrar_ingreso_excedente(
                         session,
