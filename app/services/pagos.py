@@ -553,6 +553,7 @@ class PagoService:
         id_caja: int | None = None,
         id_tasa: int | None = None,
         referencia: str | None = None,
+        descripcion: str | None = None,
         id_usuario: int | None = None,
         moneda_pago: str | None = None,
     ) -> dict:
@@ -573,6 +574,7 @@ class PagoService:
             id_caja: ID de caja (opcional)
             id_tasa: ID del registro de tasa (opcional)
             referencia: Referencia del pago (opcional)
+            descripcion: Descripcion libre del abono, queda en cada pago creado (opcional)
             id_usuario: ID del usuario que realiza la operación
             moneda_pago: 'COP' si se paga en pesos (la cuenta destino debe ser en pesos); en otro caso la
                 moneda de la cuenta se deduce del metodo (ver moneda_cuentas.py)
@@ -707,6 +709,7 @@ class PagoService:
                     monto_bolivares=monto_aplicado_bs,
                     tasa_cambio=tasa_cambio.quantize(Decimal("0.01")) if tasa_cambio else None,
                     referencia=referencia,
+                    descripcion=descripcion,
                     fecha_pago=fecha_pago_abono,
                     creado_por=id_usuario,
                 )

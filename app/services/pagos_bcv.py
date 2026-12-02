@@ -524,6 +524,7 @@ class PagoBCVService:
         id_caja: int | None = None,
         id_tasa: int | None = None,
         referencia: str | None = None,
+        descripcion: str | None = None,
         id_usuario: int | None = None,
         moneda_pago: str | None = None,
     ) -> dict:
@@ -544,6 +545,7 @@ class PagoBCVService:
             id_caja: ID de caja (opcional)
             id_tasa: ID del registro de tasa (opcional)
             referencia: Referencia del pago (opcional)
+            descripcion: Descripcion libre del abono, queda en cada pago creado (opcional)
             id_usuario: ID del usuario que realiza la operación
 
         Returns:
@@ -693,6 +695,7 @@ class PagoBCVService:
                     id_caja=id_caja,
                     id_tasa=id_tasa,
                     referencia=referencia,
+                    descripcion=descripcion,
                     fecha_pago=fecha_pago_abono,
                     id_usuario=id_usuario,
                 )
