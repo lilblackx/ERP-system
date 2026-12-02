@@ -9,10 +9,19 @@
 -- invisible en los arqueos). Para pagos_cobros_bcv no hay trigger: el equivalente
 -- lo arma PagoBCVService._registrar_pago_bcv en Python.
 
-ALTER TABLE dbo.pagos_cobros ADD [descripcion] VARCHAR(255) NULL;
+-- Las guardas IF NOT EXISTS son necesarias: schema_sqlserver.sql ya incluye la
+-- columna para entornos nuevos, y el runner aplica baseline + migraciones sobre la
+-- misma base -- sin la guarda el ALTER choca con "column specified more than once".
+IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE Name = N'descripcion' AND Object_ID = OBJECT_ID(N'dbo.pagos_cobros'))
+BEGIN
+	ALTER TABLE dbo.pagos_cobros ADD [descripcion] VARCHAR(255) NULL;
+END
 GO
 
-ALTER TABLE dbo.pagos_cobros_bcv ADD [descripcion] VARCHAR(255) NULL;
+IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE Name = N'descripcion' AND Object_ID = OBJECT_ID(N'dbo.pagos_cobros_bcv'))
+BEGIN
+	ALTER TABLE dbo.pagos_cobros_bcv ADD [descripcion] VARCHAR(255) NULL;
+END
 GO
 
 IF OBJECT_ID('dbo.trg_pagos_cobros_io', 'TR') IS NOT NULL
