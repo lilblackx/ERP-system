@@ -1014,6 +1014,13 @@ class PagoService:
         # Suma del saldo de TODOS los clientes filtrados (todas las paginas), para el
         # rotulo superior del panel -- `items` solo trae la pagina pedida.
         resultado["saldo_total_general"] = sum((datos["saldo_total"] for datos in clientes_lista), Decimal("0"))
+        # Igual para el saldo a favor: cada cliente ya trae el suyo (notas vigentes).
+        resultado["saldo_favor_general"] = sum(
+            (datos["saldo_favor"] or Decimal("0.00") for datos in clientes_lista), Decimal("0")
+        )
+        resultado["clientes_con_saldo_favor"] = sum(
+            1 for datos in clientes_lista if (datos["saldo_favor"] or Decimal("0.00")) > 0
+        )
         clientes_paginados = resultado["items"]
 
         # Calcular días transcurridos para cada cliente

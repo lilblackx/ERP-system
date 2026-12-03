@@ -1749,6 +1749,15 @@ class CuentasPorCobrarPanel(CargaAsincronaMixin, ExportacionCompletaMixin, Mixin
             " padding: 3px 10px;"
         )
 
+        # Saldo a favor TOTAL de todos los clientes filtrados (suma de sus notas de
+        # credito vigentes), junto a la deuda total.
+        self.lbl_saldo_favor = QLabel("Saldo a favor: $0.00")
+        self.lbl_saldo_favor.setStyleSheet(
+            f"color: {COLOR_PRIMARY}; font-size: 13px; font-weight: bold;"
+            f" background-color: {COLOR_TABLE_HEADER}; border-radius: 10px;"
+            " padding: 3px 10px;"
+        )
+
         # Tasa paralelo vigente -- mismo patron informativo que factura_form_dialog.py: se
         # oculta si el usuario no tiene 'tasas'/'ver' o no hay ninguna tasa registrada,
         # nunca bloquea el panel. Da contexto a los montos en Bs que se agregan a la
@@ -1764,6 +1773,7 @@ class CuentasPorCobrarPanel(CargaAsincronaMixin, ExportacionCompletaMixin, Mixin
         h.addWidget(lbl)
         h.addWidget(self.lbl_total)
         h.addWidget(self.lbl_saldo_total)
+        h.addWidget(self.lbl_saldo_favor)
         h.addWidget(self.lbl_tasa)
         h.addStretch()
         return w
@@ -2020,6 +2030,12 @@ class CuentasPorCobrarPanel(CargaAsincronaMixin, ExportacionCompletaMixin, Mixin
         if saldo_total_general is None:
             saldo_total_general = saldo_total
         self.lbl_saldo_total.setText(f"${_as_decimal(saldo_total_general):,.2f}")
+        saldo_favor_general = _as_decimal(resultado.get("saldo_favor_general", Decimal("0.00")))
+        clientes_favor = int(resultado.get("clientes_con_saldo_favor") or 0)
+        texto_favor = f"Saldo a favor: ${float(saldo_favor_general):,.2f}"
+        if clientes_favor:
+            texto_favor += f" ({clientes_favor} cliente{'s' if clientes_favor != 1 else ''})"
+        self.lbl_saldo_favor.setText(texto_favor)
 
     def _determinar_estado_cliente(self, cuentas: list) -> str:
         """Determina el estado general de un cliente basado en sus cuentas por cobrar."""

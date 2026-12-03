@@ -460,6 +460,9 @@ class PagoBCVService:
         saldo_total_general = session.query(
             func.coalesce(func.sum(clientes_filtrados.c.saldo_pendiente_total), 0)
         ).scalar()
+        # Saldo a favor de TODOS los clientes filtrados (no solo la pagina): sale de las notas.
+        ids_filtrados = [fila.id_cliente for fila in session.query(clientes_filtrados.c.id_cliente).all()]
+        saldos_favor_todos = NotaCreditoService.saldos_a_favor_por_cliente(session, ids_filtrados)
 
         resultado = paginar(query, pagina, por_pagina, Cliente.nombre_razon_social, Cliente.id_cliente)
         total = resultado["total"]
@@ -470,7 +473,8 @@ class PagoBCVService:
         resultados = resultado["items"]
 
         # El saldo a favor sale de las notas: la columna saldo_favor de las cuentas BCV no la escribe nadie.
-        saldos_a_favor = NotaCreditoService.saldos_a_favor_por_cliente(session, [row.id_cliente for row in resultados])
+        # `saldos_favor_todos` ya cubre a los clientes de esta pagina (y a todos los filtrados).
+        saldos_a_favor = saldos_favor_todos
 
         # Construir lista de objetos agrupados
         items = []
@@ -511,6 +515,8 @@ class PagoBCVService:
             **resultado,
             "items": items,
             "saldo_total_general": Decimal(str(saldo_total_general)).quantize(Decimal("0.01")),
+            "saldo_favor_general": sum(saldos_favor_todos.values(), Decimal("0.00")),
+            "clientes_con_saldo_favor": sum(1 for saldo in saldos_favor_todos.values() if saldo > 0),
         }
 
     @staticmethod

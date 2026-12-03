@@ -117,7 +117,7 @@ def test_debe_100_paga_200_y_al_facturar_200_debe_100_en_todas_las_pantallas(db_
     cxc = caso.cuenta(factura)
     assert (cxc.saldo_pendiente, cxc.estado) == (D("100.00"), "parcial")
     assert caso.notas() == [(D("100.00"), D("0.00"), "aplicada")]
-    assert caso.saldos_corridos() == [D("100.00"), D("-100.00"), D("100.00"), D("100.00")]
+    assert caso.saldos_corridos() == [D("100.00"), D("-100.00"), D("100.00")]
     assert caso.panel() == (D("100.00"), D("0.00"))
     caso.cuadra()
 
@@ -135,10 +135,9 @@ def test_queda_constancia_de_que_nota_de_cuando_quien_y_que_fue_automatica(db_se
     assert fila.fecha_aplicacion == db_session.get(FacturaVenta, factura.id_factura).fecha_emision
     assert fila.fecha_reversion is None
 
-    (en_relacion,) = [f for f in caso.relacion()["filas"] if f["tipo"] == "Nota de crédito"]
-    for dato in (nota.numero_nota_credito, fecha_nota, factura.numero_factura, "$100.00", "automática", "Ya restado"):
-        assert dato in en_relacion["descripcion"]
-    assert "pago por encima de la deuda del" in en_relacion["descripcion"]
+    # La aplicacion ya esta contada dentro de la fila del abono (fecha_pago_origen
+    # coincide): en la relacion no sale una segunda fila de nota solo informativa.
+    assert not [f for f in caso.relacion()["filas"] if f["tipo"] == "Nota de crédito"]
 
     historial = obtener_historial_cliente(db_session, caso.cliente.id_cliente, caso.admin.id_usuario)
     (en_historial,) = [i for i in historial if i["tipo_transaccion"] == "aplicacion_nota_credito"]
@@ -255,11 +254,11 @@ def test_una_factura_bcv_tambien_usa_el_saldo_a_favor_en_su_cuenta_bcv(db_sessio
     (fila,) = db_session.query(AplicacionNotaCreditoCliente).all()
     assert fila.id_cuenta_por_cobrar_bcv == cuenta_bcv.id_cuenta_por_cobrar and fila.automatica
 
-    assert caso.saldos_corridos() == [D("100.00"), D("-100.00"), D("100.00"), D("100.00")]
+    assert caso.saldos_corridos() == [D("100.00"), D("-100.00"), D("100.00")]
     (cargo,) = [f for f in caso.relacion()["filas"] if f["referencia"] == f"{factura.numero_factura} (BCV)"]
     assert cargo["cargo"] == D("200.00")  # el cargo completo, en la fila de la cuenta BCV
-    (aplicada,) = [f for f in caso.relacion()["filas"] if f["tipo"] == "Nota de crédito"]
-    assert f"{factura.numero_factura} (BCV)" in aplicada["descripcion"]
+    # La aplicacion ya esta dentro de la fila del abono que la origino: no hay fila de nota.
+    assert not [f for f in caso.relacion()["filas"] if f["tipo"] == "Nota de crédito"]
     detalle = VentaService.obtener_factura(db_session, factura.id_factura, id_usuario=caso.admin.id_usuario)
     assert detalle["saldo_pendiente"] == D("100.00")
     caso.cuadra()
@@ -488,8 +487,8 @@ def test_anular_devuelve_el_saldo_a_la_misma_nota_sin_crear_otra(db_session):
     assert caso.panel() == (D("0.00"), D("100.00"))
     _sin_anuladas_da_lo_mismo(caso, "-100.00")
 
-    (constancia,) = [f for f in caso.relacion()["filas"] if "Devuelto a la nota" in (f["descripcion"] or "")]
-    assert (constancia["cargo"], constancia["abono"]) == (D("0.00"), D("0.00"))
+    # La aplicacion revertida tampoco es fila: no mueve el saldo, era solo constancia.
+    assert not [f for f in caso.relacion()["filas"] if "Devuelto a la nota" in (f["descripcion"] or "")]
     historial = obtener_historial_cliente(db_session, caso.cliente.id_cliente, caso.admin.id_usuario)
     (en_historial,) = [i for i in historial if i["tipo_transaccion"] == "aplicacion_nota_credito"]
     assert en_historial["monto"] == D("0.00") and "Devuelto a la nota" in en_historial["observaciones"]

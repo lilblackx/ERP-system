@@ -2517,11 +2517,23 @@ class ReporteService:
         for aplicacion in aplicaciones_nc:
             revertida = aplicacion["fecha_reversion"] is not None  # solo constancia: no mueve el saldo
             ya_en_abono = not revertida and aplicacion["fecha_pago_origen"] in fechas_con_pago
-            # Si la fila de un abono de ESTE reporte ya incluye el dinero de la nota, su
-            # aplicacion queda solo como constancia para no contarlo dos veces. Si no hay
-            # tal fila (anticipo de un cliente sin deuda, que no genera lineas de pago, o
-            # abono dejado fuera por los filtros), la aplicacion si baja el saldo. Mismo
-            # criterio que decide arriba si la nota se suma al abono o es fila propia.
+            # Las que no mueven el saldo no son fila: la revertida ya volvio a la nota, y la
+            # que viene de un abono de ESTE reporte ya esta contada dentro de la fila del
+            # pago (que muestra el monto exacto recibido) -- mostrarla seria una segunda
+            # fila solo informativa. Si no hay tal fila de pago (anticipo de un cliente sin
+            # deuda, que no genera lineas de pago, o abono dejado fuera por los filtros), la
+            # aplicacion si baja el saldo y se muestra como abono.
+            if revertida or ya_en_abono:
+                continue
+            # Si la nota nacio del excedente de un pago, su motivo ya es la descripcion
+            # del abono ('Bs. <monto> - <tasa> - <banco>' / 'Efectivo' / 'Zelle ...' /
+            # 'USDT'): se muestra ese formato, igual que la fila del pago.
+            motivo_aplicacion = (aplicacion.get("motivo") or "").strip()
+            descripcion_aplicacion = (
+                motivo_aplicacion
+                if aplicacion["fecha_pago_origen"] is not None and motivo_aplicacion
+                else describir_aplicacion(aplicacion)
+            )
             eventos.append(
                 {
                     "fecha": aplicacion["fecha"],
@@ -2529,8 +2541,8 @@ class ReporteService:
                     "id_factura": aplicacion["id_factura"],
                     "referencia": aplicacion["numero_nota_credito"],
                     "cargo": Decimal("0.00"),
-                    "abono": Decimal("0.00") if revertida or ya_en_abono else aplicacion["monto"],
-                    "descripcion": describir_aplicacion(aplicacion, ya_en_abono=ya_en_abono),
+                    "abono": aplicacion["monto"],
+                    "descripcion": descripcion_aplicacion,
                 }
             )
         # Las notas a favor no vinculadas a un pago SI bajan el saldo: son credito del
@@ -2541,19 +2553,24 @@ class ReporteService:
         # corrido negativo es la forma en que se lee el saldo a favor del cliente.
         for nota, credito_neto in notas_a_favor:
             motivo = (nota.motivo or "").strip()
-            if nota.saldo_disponible > 0:
-                descripcion = f"Saldo a favor ${nota.saldo_disponible:,.2f}"
+            if nota.fecha_pago_origen is not None and motivo:
+                # Excedente de un pago: el motivo ya ES la descripcion del abono
+                # ('Bs. <monto> - <tasa> - <banco>'), el mismo formato de la fila del pago.
+                descripcion = motivo
             else:
-                descripcion = "Nota de crédito"
-            if nota.monto != nota.saldo_disponible:
-                # La fila baja a medida que la nota se usa: se deja a la vista por cuanto nacio.
-                descripcion += f" (nota por ${nota.monto:,.2f})"
-            if nota.fecha_pago_origen is not None:
-                descripcion += f" - {describir_origen_nota(nota.fecha_pago_origen, None, None)}"
-            elif nota.factura_origen is not None:
-                descripcion += f" - {describir_origen_nota(None, nota.factura_origen.numero_factura, None)}"
-            if motivo:
-                descripcion += f" - {motivo}"
+                if nota.saldo_disponible > 0:
+                    descripcion = f"Saldo a favor ${nota.saldo_disponible:,.2f}"
+                else:
+                    descripcion = "Nota de crédito"
+                if nota.monto != nota.saldo_disponible:
+                    # La fila baja a medida que la nota se usa: se deja a la vista por cuanto nacio.
+                    descripcion += f" (nota por ${nota.monto:,.2f})"
+                if nota.fecha_pago_origen is not None:
+                    descripcion += f" - {describir_origen_nota(nota.fecha_pago_origen, None, None)}"
+                elif nota.factura_origen is not None:
+                    descripcion += f" - {describir_origen_nota(None, nota.factura_origen.numero_factura, None)}"
+                if motivo:
+                    descripcion += f" - {motivo}"
             eventos.append(
                 {
                     "fecha": nota.fecha_creacion,

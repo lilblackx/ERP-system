@@ -1683,6 +1683,15 @@ class CuentasPorCobrarBCVPanel(CargaAsincronaMixin, MixinPaginacion, QWidget):
             " padding: 3px 10px;"
         )
 
+        # Saldo a favor TOTAL de todos los clientes filtrados (suma de sus notas de
+        # credito vigentes), junto a la deuda total.
+        self.lbl_saldo_favor = QLabel("Saldo a favor: $0.00")
+        self.lbl_saldo_favor.setStyleSheet(
+            f"color: {COLOR_PRIMARY}; font-size: 13px; font-weight: bold;"
+            f" background-color: {COLOR_TABLE_HEADER}; border-radius: 10px;"
+            " padding: 3px 10px;"
+        )
+
         # Tasa BCV vigente
         self.lbl_tasa = QLabel()
         self.lbl_tasa.setStyleSheet(
@@ -1695,6 +1704,7 @@ class CuentasPorCobrarBCVPanel(CargaAsincronaMixin, MixinPaginacion, QWidget):
         h.addWidget(lbl)
         h.addWidget(self.lbl_total)
         h.addWidget(self.lbl_saldo_total)
+        h.addWidget(self.lbl_saldo_favor)
         h.addWidget(self.lbl_tasa)
         h.addStretch()
         return w
@@ -1923,6 +1933,12 @@ class CuentasPorCobrarBCVPanel(CargaAsincronaMixin, MixinPaginacion, QWidget):
         # Todas las paginas de los clientes filtrados (lo suma el servicio), igual que el conteo de arriba.
         saldo_total = _as_decimal(resultado.get("saldo_total_general", Decimal("0.00")))
         self.lbl_saldo_total.setText(f"${float(saldo_total):,.2f}")
+        saldo_favor_total = _as_decimal(resultado.get("saldo_favor_general", Decimal("0.00")))
+        clientes_favor = int(resultado.get("clientes_con_saldo_favor") or 0)
+        texto_favor = f"Saldo a favor: ${float(saldo_favor_total):,.2f}"
+        if clientes_favor:
+            texto_favor += f" ({clientes_favor} cliente{'s' if clientes_favor != 1 else ''})"
+        self.lbl_saldo_favor.setText(texto_favor)
 
         logger.info(f"Mostrando {len(items)} clientes agrupados de {total} total, página {pagina}")
 
