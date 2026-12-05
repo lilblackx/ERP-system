@@ -728,5 +728,5 @@ class ClientesPanel(MixinPermisos, MixinPaginacion, QWidget):
             logger.exception("Fallo al abrir el historial del cliente %s", id_cliente)
             MessageBox.critical(self, "Error", "No se pudo abrir el historial del cliente.")
         finally:
-            session.close()
             self._abriendo_dialogo = False
+            session.close()

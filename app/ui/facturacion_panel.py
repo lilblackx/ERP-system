@@ -742,8 +742,8 @@ class FacturacionPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWid
             if factura_emitida is None:
                 MessageBox.critical(self, "Error", "No se pudo emitir la factura.")
         finally:
-            session.close()
             self.btn_nueva_factura.setEnabled(True)
+            session.close()
 
     def _disparar_impresion_automatica(self, id_factura: int) -> None:
         """Agenda la impresion en el hilo de GUI (QTimer.singleShot(0)) para que corra
@@ -806,9 +806,9 @@ class FacturacionPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWid
             logger.exception("Fallo al abrir el detalle de la factura")
             MessageBox.critical(self, "Error", "No se pudo cargar el detalle de la factura.")
         finally:
+            self._abriendo_dialogo = False
             if session is not None:
                 session.close()
-            self._abriendo_dialogo = False
 
     def anular_factura_seleccionada(self) -> None:
         if not self._exigir_permiso("eliminar", "No tienes permiso para anular facturas."):

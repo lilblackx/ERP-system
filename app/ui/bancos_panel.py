@@ -422,8 +422,8 @@ class BancosPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWidget):
             logger.exception("Fallo al editar banco")
             MessageBox.critical(self, "Error", "No se pudo guardar los cambios del banco.")
         finally:
-            session.close()
             self._abriendo_dialogo = False
+            session.close()
 
     def cambiar_estado_banco(self):
         """Cambia el estado del banco seleccionado (ACTIVO <-> INACTIVO)."""

@@ -284,6 +284,17 @@ def test_con_cambios_pendientes_en_la_sesion_no_se_repite(sesion_resiliente, tes
         sesion_resiliente.execute(text("SELECT 1"))
 
 
+def test_cerrar_la_sesion_tras_un_corte_no_falla(sesion_resiliente, test_engine, db_session):
+    """Las ventanas cierran su sesion en un `finally`: si el cierre lanzaba, lo que venia detras no corria y el boton
+    que la abrio quedaba bloqueado hasta cerrar sesion (historial del cliente)."""
+    sesion_resiliente.query(Usuario).count()  # la sesion toma su conexion y abre transaccion
+    _matar_la_conexion_de(sesion_resiliente, test_engine)
+
+    sesion_resiliente.close()
+
+    assert sesion_resiliente.query(Usuario).count() >= 0  # y queda utilizable, con una conexion nueva
+
+
 def test_un_error_de_consulta_no_se_confunde_con_un_corte(sesion_resiliente):
     with pytest.raises(DBAPIError):
         sesion_resiliente.execute(text("SELECT * FROM tabla_que_no_existe"))

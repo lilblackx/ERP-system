@@ -808,8 +808,8 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
             logger.exception("Fallo al agregar un abono desde el historial del cliente")
             MessageBox.critical(self, "Error", "No se pudo registrar el abono.")
         finally:
-            sesion.close()
             self._abriendo_dialogo = False
+            sesion.close()
 
     def _on_vista_cambiada(self) -> None:
         self._vista = self.vista_combo.currentData() or VISTA_FACTURAS
@@ -1272,6 +1272,6 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
             logger.exception("Fallo al abrir el detalle de la factura")
             MessageBox.critical(self, "Error", "No se pudo cargar el detalle de la factura.")
         finally:
+            self._abriendo_dialogo = False
             if session is not None:
                 session.close()
-            self._abriendo_dialogo = False

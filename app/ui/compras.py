@@ -2046,8 +2046,8 @@ class ComprasView(CargaAsincronaMixin, ExportacionCompletaMixin, MixinPermisos, 
                 f"No se pudo abrir el detalle de la orden de compra: {exc}",
             )
         finally:
-            session.close()
             self._abriendo_dialogo = False
+            session.close()
 
     # ── Pestana: Recepciones ─────────────────────────────────────────────
 

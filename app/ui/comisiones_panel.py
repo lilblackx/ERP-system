@@ -951,8 +951,8 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
         except Exception:
             logger.exception("Fallo al abrir dialogo de pago")
         finally:
-            session.close()
             self.btn_pagar.setEnabled(True)
+            session.close()
 
     def _datos_para_exportar(self) -> tuple[list[str], list[list]]:
         encabezados = [
@@ -1121,6 +1121,6 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             logger.exception("Fallo al abrir el detalle de la factura")
             MessageBox.critical(self, "Error", "No se pudo cargar el detalle de la factura.")
         finally:
+            self._abriendo_dialogo = False
             if session is not None:
                 session.close()
-            self._abriendo_dialogo = False

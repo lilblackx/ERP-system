@@ -798,8 +798,8 @@ class CajasPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             logger.exception("Fallo al registrar movimiento manual de caja %s", id_caja)
             MessageBox.critical(self, "Error", "No se pudo registrar el movimiento de caja.")
         finally:
-            session.close()
             self.btn_movimiento.setEnabled(True)
+            session.close()
 
     def ver_historial_movimientos(self) -> None:
         id_caja = self._fila_seleccionada_id()
