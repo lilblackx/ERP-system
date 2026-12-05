@@ -1,6 +1,37 @@
 {
   "entregas": [
     {
+      "version": "1.2.1",
+      "fecha": "2026-12-05",
+      "titulo": "Descripción en los abonos y aviso de referencias repetidas",
+      "cambios": [
+        {
+          "tipo": "nuevo",
+          "destacado": true,
+          "texto": "Al registrar un abono puedes escribir una descripción, que acompaña sus movimientos.",
+          "modulos": ["clientes", "cuentas_por_cobrar", "cuentas_por_cobrar_bcv"]
+        },
+        {
+          "tipo": "nuevo",
+          "texto": "Si repites la referencia de un pago de cliente, verás el pago anterior antes de confirmar.",
+          "modulos": ["clientes", "cuentas_por_cobrar", "cuentas_por_cobrar_bcv"]
+        },
+        {
+          "tipo": "mejorado",
+          "texto": "Cuentas por Cobrar muestra el total a favor y cuántos clientes lo tienen.",
+          "modulos": ["cuentas_por_cobrar", "cuentas_por_cobrar_bcv"]
+        },
+        {
+          "tipo": "mejorado",
+          "texto": "Todas las computadoras deben tener la misma versión que el servidor: una sin actualizar no podrá guardar."
+        },
+        {
+          "tipo": "general",
+          "texto": "Mejoras de estabilidad y funcionamiento."
+        }
+      ]
+    },
+    {
       "version": "1.2.0",
       "fecha": "2026-11-27",
       "titulo": "Saldo a favor automático, anticipos de clientes y turnos de caja para cajeros",

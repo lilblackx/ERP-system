@@ -16,7 +16,7 @@ Criterio para escribir las novedades (DISCRETAS, y las pruebas lo hacen cumplir)
   * Cada cambio puede declarar "modulos" (claves del sidebar) para que solo lo vean los roles que usan ese modulo.
 """
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 # Nivel de compatibilidad con la base. La app lo declara al conectarse ("NexoERP/<nivel>") y la base rechaza las
 # escrituras de un nivel menor al exigido (migrations/0111, tabla version_minima_app). Subirlo SOLO cuando una version
