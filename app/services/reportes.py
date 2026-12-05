@@ -2402,6 +2402,18 @@ class ReporteService:
         for d in devoluciones_nc:
             devuelto_por_nota[d.id_nota_credito] = devuelto_por_nota.get(d.id_nota_credito, Decimal("0.00")) + d.monto
         fechas_con_pago = {p.fecha_pago for p in pagos} | {p.fecha_pago for p in pagos_bcv}
+        # Lo ya gastado de un excedente cuyo pago no tiene fila propia (anticipo de un cliente sin deuda, o
+        # abono fuera por los filtros): se suma a la fila de su nota, para que ese pago salga en un solo renglon.
+        gastado_sin_abono: dict[int, Decimal] = {}
+        for a in aplicaciones_nc:
+            if (
+                a["fecha_reversion"] is None
+                and a["fecha_pago_origen"] is not None
+                and a["fecha_pago_origen"] not in fechas_con_pago
+            ):
+                gastado_sin_abono[a["id_nota_credito"]] = (
+                    gastado_sin_abono.get(a["id_nota_credito"], Decimal("0.00")) + a["monto"]
+                )
         excedentes_abono: dict = {}
         notas_a_favor = []
         for nota in notas_cliente:
@@ -2410,11 +2422,15 @@ class ReporteService:
                     excedentes_abono.get(nota.fecha_pago_origen, Decimal("0.00")) + nota.monto
                 )
             else:
-                # El abono de la fila es el credito otorgado neto de aplicaciones:
-                # saldo_disponible + lo ya devuelto = monto - aplicado. Si quedara en
-                # solo saldo_disponible, la devolucion contaria dos veces (la fila
-                # encoge sola al devolver y ademas sale el cargo de la devolucion).
-                credito_neto = nota.saldo_disponible + devuelto_por_nota.get(nota.id_nota_credito, Decimal("0.00"))
+                # El abono de la fila es lo que aun queda (saldo_disponible) mas lo ya
+                # devuelto, que sale aparte como cargo: sin sumarlo, la devolucion
+                # contaria dos veces. En el excedente de un pago se suma tambien lo
+                # gastado en facturas, que no tiene fila propia.
+                credito_neto = (
+                    nota.saldo_disponible
+                    + devuelto_por_nota.get(nota.id_nota_credito, Decimal("0.00"))
+                    + gastado_sin_abono.get(nota.id_nota_credito, Decimal("0.00"))
+                )
                 if credito_neto > 0:
                     # Si la NC vinculada no encuentra su abono (p. ej. pago a cliente sin
                     # deuda, que no genera lineas de pago), cae aqui y se ve como nota a favor.
@@ -2515,25 +2531,11 @@ class ReporteService:
                 }
             )
         for aplicacion in aplicaciones_nc:
-            revertida = aplicacion["fecha_reversion"] is not None  # solo constancia: no mueve el saldo
-            ya_en_abono = not revertida and aplicacion["fecha_pago_origen"] in fechas_con_pago
-            # Las que no mueven el saldo no son fila: la revertida ya volvio a la nota, y la
-            # que viene de un abono de ESTE reporte ya esta contada dentro de la fila del
-            # pago (que muestra el monto exacto recibido) -- mostrarla seria una segunda
-            # fila solo informativa. Si no hay tal fila de pago (anticipo de un cliente sin
-            # deuda, que no genera lineas de pago, o abono dejado fuera por los filtros), la
-            # aplicacion si baja el saldo y se muestra como abono.
-            if revertida or ya_en_abono:
+            # No son fila las revertidas (ya volvieron a la nota) ni las de un excedente de
+            # pago: ese dinero ya esta dentro de la fila del abono, o de la fila de su nota
+            # cuando el pago no tiene una (ver gastado_sin_abono).
+            if aplicacion["fecha_reversion"] is not None or aplicacion["fecha_pago_origen"] is not None:
                 continue
-            # Si la nota nacio del excedente de un pago, su motivo ya es la descripcion
-            # del abono ('Bs. <monto> - <tasa> - <banco>' / 'Efectivo' / 'Zelle ...' /
-            # 'USDT'): se muestra ese formato, igual que la fila del pago.
-            motivo_aplicacion = (aplicacion.get("motivo") or "").strip()
-            descripcion_aplicacion = (
-                motivo_aplicacion
-                if aplicacion["fecha_pago_origen"] is not None and motivo_aplicacion
-                else describir_aplicacion(aplicacion)
-            )
             eventos.append(
                 {
                     "fecha": aplicacion["fecha"],
@@ -2542,15 +2544,15 @@ class ReporteService:
                     "referencia": aplicacion["numero_nota_credito"],
                     "cargo": Decimal("0.00"),
                     "abono": aplicacion["monto"],
-                    "descripcion": descripcion_aplicacion,
+                    "descripcion": describir_aplicacion(aplicacion),
                 }
             )
         # Las notas a favor no vinculadas a un pago SI bajan el saldo: son credito del
         # cliente (anulaciones, devoluciones, sobreabonos anteriores a la migracion).
-        # El abono es el saldo_disponible vigente -- lo que aun queda a favor -- y cada
-        # aplicacion posterior tambien cuenta como abono, asi la suma de la fila mas
-        # sus aplicaciones siempre refleja el credito total de la nota. Un saldo
-        # corrido negativo es la forma en que se lee el saldo a favor del cliente.
+        # En las que no vienen de un pago el abono es lo que aun queda y cada aplicacion
+        # suma su propia fila; las de un pago van enteras en una sola, con la fecha en que
+        # entro el dinero. Un saldo corrido negativo es la forma en que se lee el saldo a
+        # favor del cliente.
         for nota, credito_neto in notas_a_favor:
             motivo = (nota.motivo or "").strip()
             if nota.fecha_pago_origen is not None and motivo:
@@ -2573,8 +2575,8 @@ class ReporteService:
                     descripcion += f" - {motivo}"
             eventos.append(
                 {
-                    "fecha": nota.fecha_creacion,
-                    "tipo": "Nota de crédito",
+                    "fecha": nota.fecha_pago_origen or nota.fecha_creacion,
+                    "tipo": "Abono" if nota.fecha_pago_origen is not None else "Nota de crédito",
                     "id_factura": nota.id_factura_origen,
                     "referencia": nota.numero_nota_credito,
                     "cargo": Decimal("0.00"),

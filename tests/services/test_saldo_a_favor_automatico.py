@@ -168,6 +168,25 @@ def test_si_el_saldo_a_favor_alcanza_la_factura_nace_pagada_y_el_resto_sigue_a_f
     caso.cuadra()
 
 
+def test_un_anticipo_usado_en_parte_sale_en_un_solo_renglon_por_lo_que_se_pago(db_session):
+    """El cliente pago una vez: aunque despues se gaste una parte en una factura, la relacion no parte ese pago."""
+    caso = Caso(db_session)
+    caso.abonar("200")  # anticipo sin deuda
+
+    factura = caso.facturar(5)  # $100
+
+    anticipo, cargo = caso.relacion()["filas"]
+    assert (anticipo["tipo"], anticipo["descripcion"]) == ("Abono", "Efectivo")
+    assert (anticipo["abono"], anticipo["saldo"]) == (D("-200.00"), D("-200.00"))
+    assert (cargo["id_factura"], cargo["cargo"], cargo["saldo"]) == (factura.id_factura, D("100.00"), D("-100.00"))
+    caso.cuadra()
+
+    caso.facturar(5)  # gasta el resto: la nota queda en cero y el renglon del pago sigue entero
+    assert [f["abono"] for f in caso.relacion()["filas"]] == [D("-200.00"), D("0.00"), D("0.00")]
+    assert caso.relacion()["saldo_final"] == D("0.00")
+    caso.cuadra()
+
+
 def test_se_gasta_primero_la_nota_mas_antigua(db_session):
     caso = Caso(db_session)
     caso.nota_suelta("30.00")
