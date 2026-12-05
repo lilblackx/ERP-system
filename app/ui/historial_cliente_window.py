@@ -933,6 +933,7 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
                 "id_factura": item["id_factura"],
                 "numero_factura": item["numero_factura"],
                 "saldo_pendiente": item["saldo_factura"],
+                "es_bcv": item.get("es_bcv", False),
             }
             for item in historial
             if (
@@ -944,11 +945,17 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
 
         hay_notas = bool(self._notas_disponibles)
         self.btn_devolver_nota.setEnabled(hay_notas)
-        self.btn_aplicar_nota.setEnabled(hay_notas and bool(self._facturas_pendientes))
+        # Cada nota solo paga facturas de su cartera (BCV o normal): hace falta al menos una pareja posible.
+        carteras_con_deuda = {f["es_bcv"] for f in self._facturas_pendientes}
+        self.btn_aplicar_nota.setEnabled(any(n.es_bcv in carteras_con_deuda for n in self._notas_disponibles))
 
         if hay_notas:
             total_disponible = sum(float(n.saldo_disponible) for n in self._notas_disponibles)
-            self.lbl_notas_credito.setText(f"Notas de crédito disponibles: ${total_disponible:,.2f}")
+            total_bcv = sum(float(n.saldo_disponible) for n in self._notas_disponibles if n.es_bcv)
+            texto = f"Notas de crédito disponibles: ${total_disponible:,.2f}"
+            if total_bcv:
+                texto += f" (normal ${total_disponible - total_bcv:,.2f} · BCV ${total_bcv:,.2f})"
+            self.lbl_notas_credito.setText(texto)
             self.lbl_notas_credito.show()
         else:
             self.lbl_notas_credito.hide()

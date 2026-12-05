@@ -492,8 +492,10 @@ class VentaService:
             # Incluye la deuda BCV del cliente (ver _deuda_pendiente_cliente).
             deuda_actual = _deuda_pendiente_cliente(session, id_cliente)
 
-            # A toda factura a credito, tambien las BCV (en dolares, 1 a 1, como se descuentan sus cobros).
-            notas_a_favor = NotaCreditoService.notas_con_saldo(session, id_cliente, bloquear=True)
+            # Solo la bolsa de la cartera de esta factura (en dolares, 1 a 1, como se descuentan sus cobros).
+            notas_a_favor = NotaCreditoService.notas_con_saldo(
+                session, id_cliente, es_bcv=usa_cuenta_bcv, bloquear=True
+            )
             saldo_a_favor = sum((nota.saldo_disponible for nota in notas_a_favor), Decimal("0.00"))
             # Solo lo que de verdad queda debiendo cuenta contra el limite.
             por_cobrar = total_a_cobrar - min(saldo_a_favor, total_a_cobrar)
@@ -1520,7 +1522,9 @@ class VentaService:
         }
 
     @staticmethod
-    def consultar_limite_disponible(session: Session, id_cliente: int, id_usuario: int | None = None) -> dict:
+    def consultar_limite_disponible(
+        session: Session, id_cliente: int, id_usuario: int | None = None, es_bcv: bool = False
+    ) -> dict:
         """Para bloqueo visual proactivo en la UI (factura_form_dialog.py): cuanto puede
         cargarsele todavia a este cliente ANTES de armar/emitir la factura, sin duplicar
         la logica real de emitir_factura (misma consulta via _deuda_pendiente_cliente).
@@ -1539,13 +1543,13 @@ class VentaService:
         limite_credito = cliente.limite_credito if cliente.limite_credito is not None else Decimal("0.00")
         deuda_actual = _deuda_pendiente_cliente(session, id_cliente)
         notas = NotaCreditoService.resumen_saldo_a_favor(
-            session, NotaCreditoService.notas_con_saldo(session, id_cliente)
+            session, NotaCreditoService.notas_con_saldo(session, id_cliente, es_bcv=es_bcv)
         )
         return {
             "limite_credito": limite_credito,
             "deuda_actual": deuda_actual,
             "disponible": limite_credito - deuda_actual,
-            # Se aplica solo a toda factura a credito (ver emitir_factura).
+            # El de la cartera indicada: se aplica solo a toda factura a credito de esa cartera (ver emitir_factura).
             "saldo_a_favor": sum((nota["saldo"] for nota in notas), Decimal("0.00")),
             "notas_a_favor": notas,
             "elegible_credito": (cliente.dias_credito or 0) > 0,

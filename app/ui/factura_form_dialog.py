@@ -1457,7 +1457,9 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
             return
 
         try:
-            info = VentaService.consultar_limite_disponible(self.session, id_cliente, id_usuario=self.id_usuario)
+            info = VentaService.consultar_limite_disponible(
+                self.session, id_cliente, id_usuario=self.id_usuario, es_bcv=self._factura_es_bcv()
+            )
         except (ValueError, PermisoDenegadoError):
             self.lbl_alerta_credito.hide()
             self.btn_emitir.setEnabled(True)
@@ -1493,7 +1495,8 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
             )
         else:
             efecto = "Se aplicará automáticamente al emitir, empezando por la nota más antigua."
-        self.lbl_saldo_favor.setText(f"Saldo a favor del cliente: ${saldo:,.2f}. {efecto}\n{notas}")
+        cartera = " BCV" if self._factura_es_bcv() else ""
+        self.lbl_saldo_favor.setText(f"Saldo a favor{cartera} del cliente: ${saldo:,.2f}. {efecto}\n{notas}")
         self.lbl_saldo_favor.show()
         return aplicable
 
@@ -1553,6 +1556,12 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         if producto is None:
             producto = self.session.get(Inventario, id_producto)
         return bool(producto is not None and producto.articulo_bcv)
+
+    def _factura_es_bcv(self) -> bool:
+        """Mismo criterio que VentaService.emitir_factura: con porcentaje BCV o con algun articulo BCV, la deuda va
+        en la cartera BCV (y solo puede usar saldo a favor BCV)."""
+        porcentaje = self.porcentaje_bcv_input.get_value() if self.chk_porcentaje_bcv.isChecked() else None
+        return bool(porcentaje and porcentaje > 0) or any(self._es_articulo_bcv(it["id_producto"]) for it in self.items)
 
     def _porcentaje_bcv_para(self, id_producto: int | None) -> float:
         """Porcentaje BCV que se le aplica a este producto: 0 si no hay porcentaje activo en la factura o si

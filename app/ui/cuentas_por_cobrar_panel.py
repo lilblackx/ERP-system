@@ -265,7 +265,7 @@ class PagoCobroDialog(ConversionBolivaresMixin, QDialog):
         # Saldo a favor del cliente, sumado de sus notas (la columna de la cuenta es una copia que puede estar en 0).
         saldo_favor_cuenta = Decimal("0.00")
         if cliente:
-            saldos = NotaCreditoService.saldos_a_favor_por_cliente(self.session, [cliente.id_cliente])
+            saldos = NotaCreditoService.saldos_a_favor_por_cliente(self.session, [cliente.id_cliente], es_bcv=False)
             saldo_favor_cuenta = saldos.get(cliente.id_cliente, saldo_favor_cuenta)
         if saldo_favor_cuenta > 0:
             lbl_saldo_favor = QLabel(f"Saldo a favor: ${float(saldo_favor_cuenta):,.2f}")
@@ -722,6 +722,7 @@ class AbonoGeneralDialog(ConversionBolivaresMixin, QDialog):
                     self.session.query(func.coalesce(func.sum(NotaCreditoCliente.saldo_disponible), 0))
                     .filter(
                         NotaCreditoCliente.id_cliente == self.cliente.id_cliente,
+                        NotaCreditoCliente.es_bcv == 0,
                         NotaCreditoCliente.estado == "disponible",
                     )
                     .scalar()
@@ -1388,6 +1389,7 @@ class DetalleClienteDialog(VerFacturaDesdeFilaMixin, MixinPermisos, MixinPaginac
                     self.session.query(func.coalesce(func.sum(NotaCreditoCliente.saldo_disponible), 0))
                     .filter(
                         NotaCreditoCliente.id_cliente == self.cliente.id_cliente,
+                        NotaCreditoCliente.es_bcv == 0,
                         NotaCreditoCliente.estado == "disponible",
                     )
                     .scalar()

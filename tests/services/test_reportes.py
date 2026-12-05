@@ -50,7 +50,7 @@ from tests.factories import (
 # --- aging_cuentas_por_cobrar ------------------------------------------------------
 
 
-def _factura_a_credito(session, admin, cliente, total, fecha_vencimiento):
+def _factura_a_credito(session, admin, cliente, total, fecha_vencimiento, porcentaje_bcv=None):
     vendedor = crear_vendedor(session)
     producto = crear_producto(session, cantidad_unidad=1000)
     crear_precio_producto(session, producto, total)
@@ -68,6 +68,7 @@ def _factura_a_credito(session, admin, cliente, total, fecha_vencimiento):
             }
         ],
         fecha_vencimiento=fecha_vencimiento,
+        porcentaje_bcv=porcentaje_bcv,
     )
 
 
@@ -2232,6 +2233,9 @@ def test_estado_cuenta_cliente_anticipo_sin_deuda_aplicado_despues_no_deja_deuda
     cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
     caja = crear_caja(db_session)
     CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+    # El anticipo solo paga facturas de su cartera: tras un abono BCV las facturas tambien son BCV.
+    es_bcv = servicio_abono == PagoBCVService.aplicar_abono_general_cliente_bcv
+    porcentaje = Decimal("10") if es_bcv else None
 
     servicio_abono(
         db_session,
@@ -2243,13 +2247,13 @@ def test_estado_cuenta_cliente_anticipo_sin_deuda_aplicado_despues_no_deja_deuda
         id_usuario=admin.id_usuario,
     )
     vence = date.today() + timedelta(days=10)
-    _factura_a_credito(db_session, admin, cliente, "60.00", vence)  # consume 60 del anticipo al emitirse
+    _factura_a_credito(db_session, admin, cliente, "60.00", vence, porcentaje)  # consume 60 del anticipo al emitirse
 
     parcial = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)
     assert parcial["saldo_final"] == Decimal("-40.00")
     assert parcial["saldo_a_favor"] == Decimal("40.00")
 
-    _factura_a_credito(db_session, admin, cliente, "40.00", vence)
+    _factura_a_credito(db_session, admin, cliente, "40.00", vence, porcentaje)
 
     completo = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)
     assert completo["saldo_final"] == Decimal("0.00")

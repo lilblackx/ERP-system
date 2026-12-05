@@ -194,12 +194,25 @@ class Cartera(Caso):
             .all()
         )
 
+    def _notas_con_saldo(self):
+        """Las de las dos carteras: devolver vale para ambas."""
+        return [
+            nota
+            for es_bcv in (False, True)
+            for nota in NotaCreditoService.notas_con_saldo(self.db, self.cliente.id_cliente, es_bcv=es_bcv)
+        ]
+
     def nota_a_mano(self):
         abiertas = self._abiertas() + self._abiertas_bcv()
-        notas = NotaCreditoService.notas_con_saldo(self.db, self.cliente.id_cliente)
+        notas = self._notas_con_saldo()
         if not abiertas or not notas:
             return None
-        cuenta, nota = self.azar.choice(abiertas), self.azar.choice(notas)
+        nota = self.azar.choice(notas)
+        # Cada nota solo paga cuentas de su cartera.
+        abiertas = self._abiertas_bcv() if nota.es_bcv else self._abiertas()
+        if not abiertas:
+            return None
+        cuenta = self.azar.choice(abiertas)
         monto = _monto(self.azar, min(cuenta.saldo_pendiente, nota.saldo_disponible))
         NotaCreditoService.aplicar_nota_credito_cliente(
             self.db, nota.id_nota_credito, cuenta.id_factura, monto, self.admin.id_usuario
@@ -207,7 +220,7 @@ class Cartera(Caso):
         return f"nota a mano {monto}"
 
     def devolver(self):
-        notas = NotaCreditoService.notas_con_saldo(self.db, self.cliente.id_cliente)
+        notas = self._notas_con_saldo()
         if not notas:
             return None
         nota = self.azar.choice(notas)
@@ -284,7 +297,10 @@ class Cartera(Caso):
             db, id_cliente, id_admin
         )
         assert cabecera == deuda, f"historial: {rastro}"
-        assert self.panel() == (pendiente, a_favor), f"panel: {rastro}"
+        a_favor_normal = _suma(n.saldo_disponible for n in notas if not n.es_bcv)  # cada panel muestra solo el suyo
+        assert self.panel() == (pendiente, a_favor_normal), f"panel: {rastro}"
+        panel_bcv = PagoBCVService.listar_cuentas_por_cobrar_bcv_agrupadas(db, id_usuario=id_admin)
+        assert panel_bcv["saldo_favor_general"] == a_favor - a_favor_normal, f"panel BCV: {rastro}"
 
 
 @pytest.mark.parametrize("semilla", range(8))

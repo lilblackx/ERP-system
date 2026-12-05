@@ -783,6 +783,7 @@ class PagoService:
                     # Vinculo con el abono: el estado de cuenta suma este monto a la
                     # fila del pago para mostrar lo exacto que el cliente entrego.
                     fecha_pago_origen=fecha_pago_abono,
+                    es_bcv=False,
                 )
                 nota_credito_id = nota_credito.id_nota_credito
                 descripcion_sobreabono = f"Sobreabono (saldo a favor) de {cliente.nombre_razon_social}"
@@ -980,7 +981,9 @@ class PagoService:
                             fecha_emision,
                         )
 
-        saldos_a_favor = NotaCreditoService.saldos_a_favor_por_cliente(session, [id_cliente] if id_cliente else None)
+        saldos_a_favor = NotaCreditoService.saldos_a_favor_por_cliente(
+            session, [id_cliente] if id_cliente else None, es_bcv=False
+        )
         # Sin filtro de estado entran tambien los que no tienen ninguna cuenta a credito abierta y si dinero a favor
         # (un anticipo, una factura anulada, ventas de contado o BCV): antes no aparecian.
         sin_cuenta = [] if estado else [c for c in saldos_a_favor if c not in clientes_deuda]

@@ -27,6 +27,7 @@ from app.services.historial_cliente import obtener_historial_cliente
 from app.services.notas_credito import NotaCreditoService, consultar_aplicaciones_cliente
 from app.services.otros_movimientos import OtrosMovimientosService
 from app.services.pagos import PagoService
+from app.services.pagos_bcv import PagoBCVService
 from app.services.reportes import ReporteService
 from app.services.ventas import VentaService
 from app.ui.historial_cliente_window import _ordenar_historial
@@ -57,12 +58,24 @@ class Caso:
             id_usuario=self.admin.id_usuario,
         )
 
+    def abonar_bcv(self, monto):
+        return PagoBCVService.aplicar_abono_general_cliente_bcv(
+            self.db,
+            self.cliente.id_cliente,
+            Decimal(monto),
+            Decimal("40"),
+            "efectivo",
+            id_caja=self.caja.id_caja,
+            id_usuario=self.admin.id_usuario,
+        )
+
     def anular(self, factura):
         return VentaService.anular_factura(self.db, factura.id_factura, self.admin.id_usuario, "prueba")
 
-    def nota_suelta(self, monto):
-        """Una nota que no viene de un pago (como la de una devolucion de mercancia sobre otra factura)."""
-        origen = _contado(self.db, self.admin, self.vendedor, self.producto, self.cliente, 1)
+    def nota_suelta(self, monto, origen=None):
+        """Una nota que no viene de un pago (como la de una devolucion de mercancia sobre otra factura). La cartera
+        (BCV o normal) es la de la factura de origen."""
+        origen = origen or _contado(self.db, self.admin, self.vendedor, self.producto, self.cliente, 1)
         return NotaCreditoService.crear_nota_credito_cliente(
             self.db, self.cliente.id_cliente, origen.id_factura, Decimal(monto), "devolucion", self.admin.id_usuario
         )
@@ -259,8 +272,8 @@ def _cuenta_bcv(caso, factura):
 
 def test_una_factura_bcv_tambien_usa_el_saldo_a_favor_en_su_cuenta_bcv(db_session):
     caso = Caso(db_session)
-    caso.facturar(5)
-    caso.abonar("200")
+    _facturar_bcv(caso, 5)
+    caso.abonar_bcv("200")
 
     factura = _facturar_bcv(caso)  # $200
 
@@ -287,7 +300,7 @@ def test_una_factura_de_articulos_bcv_sin_porcentaje_tambien_lo_usa(db_session):
     caso = Caso(db_session)
     caso.producto.articulo_bcv = True
     db_session.commit()
-    caso.abonar("100")
+    caso.abonar_bcv("100")
 
     factura = _facturar_bcv(caso, porcentaje=None)
 
@@ -299,7 +312,7 @@ def test_una_factura_de_articulos_bcv_sin_porcentaje_tambien_lo_usa(db_session):
 
 def test_si_cubre_toda_la_factura_bcv_su_cuenta_bcv_nace_pagada(db_session):
     caso = Caso(db_session)
-    caso.abonar("300")
+    caso.abonar_bcv("300")
 
     factura = _facturar_bcv(caso)
 
@@ -311,7 +324,7 @@ def test_si_cubre_toda_la_factura_bcv_su_cuenta_bcv_nace_pagada(db_session):
 
 def test_el_limite_de_credito_tambien_descuenta_el_saldo_a_favor_en_bcv(db_session):
     caso = Caso(db_session, limite="100.00")
-    caso.abonar("100")
+    caso.abonar_bcv("100")
 
     factura = _facturar_bcv(caso)
 
@@ -320,8 +333,8 @@ def test_el_limite_de_credito_tambien_descuenta_el_saldo_a_favor_en_bcv(db_sessi
 
 def test_anular_una_factura_bcv_devuelve_el_saldo_a_la_nota(db_session):
     caso = Caso(db_session)
-    caso.facturar(5)
-    caso.abonar("200")
+    _facturar_bcv(caso, 5)
+    caso.abonar_bcv("200")
     factura = _facturar_bcv(caso)
 
     caso.anular(factura)
@@ -334,7 +347,7 @@ def test_se_puede_aplicar_a_mano_a_una_factura_bcv(db_session):
     """Antes fallaba con "no tiene saldo pendiente": miraba la cuenta normal, que en una BCV queda en cero."""
     caso = Caso(db_session)
     factura = _facturar_bcv(caso)
-    nota = caso.nota_suelta("80.00")
+    nota = caso.nota_suelta("80.00", origen=factura)
 
     NotaCreditoService.aplicar_nota_credito_cliente(
         db_session, nota.id_nota_credito, factura.id_factura, D("80.00"), caso.admin.id_usuario
@@ -357,7 +370,7 @@ def test_la_antiguedad_con_corte_pasado_suma_lo_aplicado_despues_en_la_cartera_c
         {"f": emitida, "i": factura.id_factura},
     )
     db_session.commit()
-    nota = caso.nota_suelta("80.00")
+    nota = caso.nota_suelta("80.00", origen=factura)
     NotaCreditoService.aplicar_nota_credito_cliente(
         db_session, nota.id_nota_credito, factura.id_factura, D("80.00"), caso.admin.id_usuario
     )

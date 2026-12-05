@@ -100,6 +100,7 @@ COLORES_ESTADO_CXC_BCV = {
     "parcial": COLOR_PRIMARY,
     "pagada": COLOR_SUCCESS,
     "vencida": COLOR_DANGER,
+    "a favor": COLOR_SUCCESS,
 }
 
 ESTADOS_FILTRO = [
@@ -640,7 +641,9 @@ class SeleccionarCuentaBCVDialog(QDialog):
         if sesion is None or cuenta.factura is None:
             return Decimal("0.00")
         id_cliente = cuenta.factura.id_cliente_factura
-        return NotaCreditoService.saldos_a_favor_por_cliente(sesion, [id_cliente]).get(id_cliente, Decimal("0.00"))
+        return NotaCreditoService.saldos_a_favor_por_cliente(sesion, [id_cliente], es_bcv=True).get(
+            id_cliente, Decimal("0.00")
+        )
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -846,6 +849,7 @@ class AbonoGeneralBCVDialog(ConversionBolivaresMixin, QDialog):
                         session.query(func.coalesce(func.sum(NotaCreditoCliente.saldo_disponible), 0))
                         .filter(
                             NotaCreditoCliente.id_cliente == self.cliente.id_cliente,
+                            NotaCreditoCliente.es_bcv == 1,
                             NotaCreditoCliente.estado == "disponible",
                         )
                         .scalar()
@@ -1455,6 +1459,7 @@ class DetalleCuentasBCVDialog(VerFacturaDesdeFilaMixin, MixinPermisos, QDialog):
                         session.query(func.coalesce(func.sum(NotaCreditoCliente.saldo_disponible), 0))
                         .filter(
                             NotaCreditoCliente.id_cliente == self.cliente.id_cliente,
+                            NotaCreditoCliente.es_bcv == 1,
                             NotaCreditoCliente.estado == "disponible",
                         )
                         .scalar()
@@ -1929,7 +1934,7 @@ class CuentasPorCobrarBCVPanel(CargaAsincronaMixin, MixinPaginacion, QWidget):
         # Pagina y total_paginas vienen ya corregidos por el servicio (paginar()).
         self.paginacion.actualizar_desde(resultado)
 
-        self.lbl_total.setText(f"{total} clientes con saldo pendiente")
+        self.lbl_total.setText(f"{resultado.get('clientes_con_deuda', total)} clientes con saldo pendiente")
         # Todas las paginas de los clientes filtrados (lo suma el servicio), igual que el conteo de arriba.
         saldo_total = _as_decimal(resultado.get("saldo_total_general", Decimal("0.00")))
         self.lbl_saldo_total.setText(f"${float(saldo_total):,.2f}")

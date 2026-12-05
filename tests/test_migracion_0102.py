@@ -93,6 +93,10 @@ def engine_pre_0102(tmp_path_factory):
             "0107_correlativos_de_documentos.sql",
         ):
             _ejecutar_batches(connection, (MIGRATIONS_DIR / nombre).read_text(encoding="utf-8"))
+        # Solo la columna es_bcv de la 0115 (el ORM la inserta); el resto de esa migracion necesita todo lo anterior.
+        columna_es_bcv = (MIGRATIONS_DIR / "0115_separar_saldo_a_favor_bcv.sql").read_text(encoding="utf-8")
+        (alta,) = [lote for lote in re.split(r"(?im)^\s*GO\s*$", columna_es_bcv) if "ADD" in lote and "es_bcv" in lote]
+        _ejecutar_batches(connection, alta)
         connection.commit()
     yield engine
     engine.dispose()

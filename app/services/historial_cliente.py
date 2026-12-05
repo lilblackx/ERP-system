@@ -53,6 +53,8 @@ class HistorialItem(TypedDict):
     # historial puede mostrarse SIN las filas de abono y asi se sigue viendo cuanto se pago de cada factura.
     monto_pagado: Decimal
     saldo_factura: Decimal
+    # Solo en las filas de factura: si su deuda va en la cartera BCV (define que saldo a favor se le puede aplicar).
+    es_bcv: NotRequired[bool]
     # Solo en las filas de pago: clave que identifica el abono completo (las filas de un
     # pago general comparten estos datos) y el detalle en Bs/tasa/banco para poder
     # mostrar el pago agrupado como un solo monto en la vista "Solo pagos".
@@ -412,6 +414,7 @@ def obtener_historial_cliente(session: Session, id_cliente: int, id_usuario: int
         # Agregar la factura
         item_factura: HistorialItem = {
             "tipo_transaccion": "factura",
+            "es_bcv": factura.id_factura in cxc_bcv_por_factura,
             "id_cuenta": cxc.id_cuenta_por_cobrar if cxc else None,
             "id_factura": factura.id_factura,
             "id_pago": None,

@@ -197,7 +197,8 @@ class DevolverNotaCreditoDialog(QDialog):
         self.nota_combo = ComboBoxSinScroll()
         self.nota_combo.setFixedHeight(32)
         for nota in self.notas_disponibles:
-            etiqueta = f"{nota.numero_nota_credito} — disponible ${float(nota.saldo_disponible):,.2f}"
+            cartera = " (BCV)" if nota.es_bcv else ""
+            etiqueta = f"{nota.numero_nota_credito}{cartera} — disponible ${float(nota.saldo_disponible):,.2f}"
             self.nota_combo.addItem(etiqueta, nota.id_nota_credito)
         self.nota_combo.currentIndexChanged.connect(self._on_nota_cambiada)
         card_layout.addWidget(lbl_nota)

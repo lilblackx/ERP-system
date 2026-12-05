@@ -1,6 +1,7 @@
 import logging
 from datetime import date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, joinedload
@@ -26,7 +27,7 @@ from app.services.db_utils import (
 )
 from app.services.moneda_cuentas import tasa_del_abono
 from app.services.notas_credito import NotaCreditoService, descripcion_abono_saldo_favor
-from app.services.paginacion import paginar
+from app.services.paginacion import paginar, paginar_lista
 from app.services.permisos import require_permiso
 from app.services.tesoreria import BancoService, CajaService
 from app.utils.decimal_utils import to_decimal
@@ -460,11 +461,41 @@ class PagoBCVService:
         saldo_total_general = session.query(
             func.coalesce(func.sum(clientes_filtrados.c.saldo_pendiente_total), 0)
         ).scalar()
-        # Saldo a favor de TODOS los clientes filtrados (no solo la pagina): sale de las notas.
-        ids_filtrados = [fila.id_cliente for fila in session.query(clientes_filtrados.c.id_cliente).all()]
-        saldos_favor_todos = NotaCreditoService.saldos_a_favor_por_cliente(session, ids_filtrados)
+        # Saldo a favor BCV (sale de las notas; la columna saldo_favor de las cuentas BCV no la escribe nadie). Sin
+        # filtro de estado cuenta tambien a quien no debe nada en BCV, y sale en el listado: igual que el panel normal.
+        saldos_a_favor = NotaCreditoService.saldos_a_favor_por_cliente(
+            session, [id_cliente] if id_cliente else None, es_bcv=True
+        )
+        con_deuda = query.order_by(Cliente.nombre_razon_social, Cliente.id_cliente).all()
+        ids_con_deuda = {fila.id_cliente for fila in con_deuda}
+        solo_favor = []
+        sin_deuda = [] if estado else sorted(set(saldos_a_favor) - ids_con_deuda)
+        for inicio in range(0, len(sin_deuda), 1000):
+            consulta = session.query(Cliente).filter(Cliente.id_cliente.in_(sin_deuda[inicio : inicio + 1000]))
+            if id_vendedor:
+                consulta = consulta.filter(Cliente.vendedor_cliente == id_vendedor)
+            if busqueda:
+                consulta = consulta.filter(contiene(session, Cliente.nombre_razon_social, patron_contiene(busqueda)))
+            solo_favor.extend(
+                SimpleNamespace(
+                    id_cliente=cliente.id_cliente,
+                    nombre_razon_social=cliente.nombre_razon_social,
+                    saldo_pendiente_total=None,
+                    cantidad_cuentas=0,
+                    fecha_vencimiento_min=None,
+                    fecha_emision_min=None,
+                    dias_credito_min=None,
+                    saldo_vencido_bcv=None,
+                )
+                for cliente in consulta.all()
+            )
+        saldos_filtrados = [
+            saldos_a_favor[i] for i in [*ids_con_deuda, *(f.id_cliente for f in solo_favor)] if i in saldos_a_favor
+        ]
+        # Primero quienes deben (en el orden de la base) y despues quienes solo tienen dinero a favor, por nombre.
+        solo_favor.sort(key=lambda fila: (fila.nombre_razon_social.casefold(), fila.id_cliente))
 
-        resultado = paginar(query, pagina, por_pagina, Cliente.nombre_razon_social, Cliente.id_cliente)
+        resultado = paginar_lista([*con_deuda, *solo_favor], pagina, por_pagina)
         total = resultado["total"]
         logger.info(
             f"BCV - Listar cuentas agrupadas: estado filtro={estado}, busqueda={busqueda}, total clientes={total}"
@@ -472,17 +503,15 @@ class PagoBCVService:
 
         resultados = resultado["items"]
 
-        # El saldo a favor sale de las notas: la columna saldo_favor de las cuentas BCV no la escribe nadie.
-        # `saldos_favor_todos` ya cubre a los clientes de esta pagina (y a todos los filtrados).
-        saldos_a_favor = saldos_favor_todos
-
         # Construir lista de objetos agrupados
         items = []
         for row in resultados:
             # Determinar estado visual basado en la fecha de vencimiento más antigua
             fecha_venc_min = row.fecha_vencimiento_min
             estado_visual = "pendiente"
-            if fecha_venc_min and fecha_venc_min < hoy:
+            if not row.cantidad_cuentas:
+                estado_visual = "a favor"  # no debe nada: esta en el listado por su saldo a favor
+            elif fecha_venc_min and fecha_venc_min < hoy:
                 estado_visual = "vencida"
 
             # Crear objeto simple con los datos agrupados
@@ -515,8 +544,9 @@ class PagoBCVService:
             **resultado,
             "items": items,
             "saldo_total_general": Decimal(str(saldo_total_general)).quantize(Decimal("0.01")),
-            "saldo_favor_general": sum(saldos_favor_todos.values(), Decimal("0.00")),
-            "clientes_con_saldo_favor": sum(1 for saldo in saldos_favor_todos.values() if saldo > 0),
+            "clientes_con_deuda": len(con_deuda),
+            "saldo_favor_general": sum(saldos_filtrados, Decimal("0.00")),
+            "clientes_con_saldo_favor": len(saldos_filtrados),
         }
 
     @staticmethod
@@ -761,6 +791,7 @@ class PagoBCVService:
                     # Vinculo con el abono: el estado de cuenta suma este monto a la
                     # fila del pago para mostrar lo exacto que el cliente entrego.
                     fecha_pago_origen=fecha_pago_abono,
+                    es_bcv=True,
                 )
                 nota_credito_id = nota_credito.id_nota_credito
 

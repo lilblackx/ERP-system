@@ -937,6 +937,8 @@ class NotaCreditoCliente(Base):
     # excedente (migrations/0105): el estado de cuenta la suma a la fila del abono
     # para mostrar el pago exacto. NULL en notas de anulacion/otros origenes.
     fecha_pago_origen: Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    # La bolsa a la que pertenece (migrations/0115): el saldo BCV solo paga facturas BCV y el normal solo normales.
+    es_bcv: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     creado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
     fecha_creacion: Mapped[datetime.datetime] = mapped_column(DateTime, server_default=func.getdate())
 

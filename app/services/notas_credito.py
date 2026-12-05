@@ -230,6 +230,7 @@ class NotaCreditoService:
         motivo: str,
         id_usuario: int | None,
         fecha_pago_origen=None,
+        es_bcv: bool | None = None,
     ) -> NotaCreditoCliente:
         """Nucleo sin commit propio -- para que VentaService.anular_factura() pueda crear
         la nota de credito en la MISMA transaccion atomica que la anulacion (antes cada una
@@ -240,6 +241,14 @@ class NotaCreditoService:
         monto = Decimal(str(monto))
         if monto <= 0:
             raise ValueError("monto debe ser mayor a cero")
+        if es_bcv is None:  # sin indicarlo, la cartera la define la factura de la que sale
+            es_bcv = (
+                id_factura_origen is not None
+                and session.query(CuentaPorCobrarBCV.id_cuenta_por_cobrar)
+                .filter(CuentaPorCobrarBCV.id_factura == id_factura_origen)
+                .first()
+                is not None
+            )
 
         nota = NotaCreditoCliente(
             # Del correlativo (migrations/0107) y no del IDENTITY: es un documento fiscal y el IDENTITY salta de
@@ -252,6 +261,7 @@ class NotaCreditoService:
             motivo=motivo,
             estado="disponible",
             fecha_pago_origen=fecha_pago_origen,
+            es_bcv=es_bcv,
             creado_por=id_usuario,
         )
         session.add(nota)
@@ -259,13 +269,16 @@ class NotaCreditoService:
         return nota
 
     @staticmethod
-    def notas_con_saldo(session: Session, id_cliente: int, bloquear: bool = False) -> list[NotaCreditoCliente]:
-        """Notas del cliente con saldo a favor sin usar, la mas antigua primero (es el orden en que se consumen).
+    def notas_con_saldo(
+        session: Session, id_cliente: int, *, es_bcv: bool, bloquear: bool = False
+    ) -> list[NotaCreditoCliente]:
+        """Notas de esa cartera (BCV o normal) con saldo sin usar, la mas antigua primero (orden en que se consumen).
         Con `bloquear` toma UPDLOCK, igual que aplicar/devolver: nadie mas puede gastar esas notas hasta el commit."""
         consulta = (
             select(NotaCreditoCliente)
             .where(
                 NotaCreditoCliente.id_cliente == id_cliente,
+                NotaCreditoCliente.es_bcv == es_bcv,
                 NotaCreditoCliente.estado == "disponible",
                 NotaCreditoCliente.saldo_disponible > 0,
             )
@@ -276,13 +289,19 @@ class NotaCreditoService:
         return list(session.execute(consulta.execution_options(populate_existing=True)).scalars())
 
     @staticmethod
-    def saldos_a_favor_por_cliente(session: Session, ids_cliente: Iterable[int] | None = None) -> dict[int, Decimal]:
-        """Saldo a favor vigente de cada cliente que tiene alguno, sumado de sus notas: la unica fuente real. Las
+    def saldos_a_favor_por_cliente(
+        session: Session, ids_cliente: Iterable[int] | None = None, *, es_bcv: bool
+    ) -> dict[int, Decimal]:
+        """Saldo a favor vigente de esa cartera (BCV o normal) por cliente, sumado de sus notas: la unica fuente. Las
         columnas `saldo_favor` de las cuentas son copias que no cubren a un cliente sin cuentas (anticipo) ni a una
         cuenta creada despues de la nota, y los paneles mostraban $0 a quien tenia dinero a favor."""
         consulta = (
             select(NotaCreditoCliente.id_cliente, func.sum(NotaCreditoCliente.saldo_disponible))
-            .where(NotaCreditoCliente.estado == "disponible", NotaCreditoCliente.saldo_disponible > 0)
+            .where(
+                NotaCreditoCliente.es_bcv == es_bcv,
+                NotaCreditoCliente.estado == "disponible",
+                NotaCreditoCliente.saldo_disponible > 0,
+            )
             .group_by(NotaCreditoCliente.id_cliente)
         )
         if ids_cliente is None:
@@ -545,6 +564,12 @@ class NotaCreditoService:
             .scalars()
             .first()
         )
+        if nota.es_bcv != (cuenta_bcv is not None):
+            cartera = "BCV" if nota.es_bcv else "normal"
+            raise ValueError(
+                f"La nota de credito '{nota.numero_nota_credito}' es saldo a favor {cartera}: "
+                f"solo se puede aplicar a facturas {'BCV' if nota.es_bcv else 'normales'}"
+            )
         deuda = cuenta_bcv if cuenta_bcv is not None else cxc
         if cxc is None or deuda.estado not in ("pendiente", "parcial", "vencida") or deuda.saldo_pendiente <= 0:
             raise ValueError("La factura destino no tiene saldo pendiente")

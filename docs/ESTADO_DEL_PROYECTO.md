@@ -571,6 +571,21 @@ y escribe correo + contraseña: servidor/puerto/TLS salen del catálogo `PROVEED
 - Consecuencia a tener presente: si el saldo a favor cubre la factura entera, nace pagada y sus comisiones se liberan,
   y una factura con comisiones liberadas no se puede anular (misma regla que una venta de contado).
 
+### Saldo a favor separado: BCV y normal (migración 0115, 2026-12-04)
+
+- **Son dos carteras distintas, también para el saldo a favor.** Cada nota de crédito de cliente dice a cuál pertenece
+  (`notas_credito_clientes.es_bcv`) y solo paga facturas de esa cartera, de forma automática o manual. Sin excepciones.
+- **De dónde sale la cartera:** el excedente de un abono general queda en la del abono; la nota de una anulación o
+  devolución, en la de la factura de origen (BCV si tiene cuenta en `cuentas_por_cobrar_bcv`).
+- Cada panel de Cuentas por Cobrar muestra solo su saldo a favor (el BCV lista también a quien solo tiene saldo a favor),
+  y el límite de crédito solo descuenta la bolsa del tipo de factura que se está emitiendo.
+- **Notas anteriores:** BCV si salieron de una factura BCV, si la auditoría del abono que las creó es BCV o si hay pagos
+  BCV con la misma fecha del abono; sin evidencia, normales. Lo ya gastado no se movió.
+  `scripts/diagnostico_saldo_a_favor_bcv.sql` (solo lectura) muestra cómo queda cada saldo antes de actualizar.
+- La copia `cuentas_por_cobrar.saldo_favor` es solo de la cartera normal. Sube el nivel mínimo de versión a 4: las
+  computadoras sin actualizar quedan bloqueadas para escribir.
+- El estado de cuenta y el historial del cliente siguen siendo uno solo, con las dos carteras juntas.
+
 ### Confirmación: una sola ventana para toda la app (2026-11-28)
 
 - **Toda** pregunta de «¿seguro?» usa `app/ui/confirmacion.py`: cobros, pagos (también de comisiones), notas de

@@ -185,9 +185,10 @@ class AplicarNotaCreditoDialog(QDialog):
         self.nota_combo = ComboBoxSinScroll()
         self.nota_combo.setFixedHeight(32)
         for nota in self.notas_disponibles:
-            etiqueta = f"{nota.numero_nota_credito} — disponible ${float(nota.saldo_disponible):,.2f}"
+            cartera = " (BCV)" if nota.es_bcv else ""
+            etiqueta = f"{nota.numero_nota_credito}{cartera} — disponible ${float(nota.saldo_disponible):,.2f}"
             self.nota_combo.addItem(etiqueta, nota.id_nota_credito)
-        self.nota_combo.currentIndexChanged.connect(self._on_seleccion_cambiada)
+        self.nota_combo.currentIndexChanged.connect(self._on_nota_cambiada)
         card_layout.addWidget(lbl_nota)
         card_layout.addWidget(self.nota_combo)
 
@@ -195,9 +196,7 @@ class AplicarNotaCreditoDialog(QDialog):
         lbl_factura.setProperty("class", "FormLabel")
         self.factura_combo = ComboBoxSinScroll()
         self.factura_combo.setFixedHeight(32)
-        for factura in self.facturas_pendientes:
-            etiqueta = f"{factura['numero_factura']} — pendiente ${float(factura['saldo_pendiente']):,.2f}"
-            self.factura_combo.addItem(etiqueta, (factura["id_factura"], float(factura["saldo_pendiente"])))
+        self._llenar_facturas()
         self.factura_combo.currentIndexChanged.connect(self._on_seleccion_cambiada)
         card_layout.addWidget(lbl_factura)
         card_layout.addWidget(self.factura_combo)
@@ -240,6 +239,21 @@ class AplicarNotaCreditoDialog(QDialog):
         footer.addWidget(btn_cancelar)
         footer.addWidget(self.btn_aplicar)
         root.addLayout(footer)
+
+    def _llenar_facturas(self) -> None:
+        """Solo las facturas de la cartera (BCV o normal) de la nota elegida: es lo unico que puede pagar."""
+        id_nota = self.nota_combo.currentData()
+        nota = next((n for n in self.notas_disponibles if n.id_nota_credito == id_nota), None)
+        self.factura_combo.clear()
+        for factura in self.facturas_pendientes:
+            if nota is None or factura.get("es_bcv", False) != bool(nota.es_bcv):
+                continue
+            etiqueta = f"{factura['numero_factura']} — pendiente ${float(factura['saldo_pendiente']):,.2f}"
+            self.factura_combo.addItem(etiqueta, (factura["id_factura"], float(factura["saldo_pendiente"])))
+
+    def _on_nota_cambiada(self) -> None:
+        self._llenar_facturas()
+        self._on_seleccion_cambiada()
 
     def _on_seleccion_cambiada(self) -> None:
         id_nota = self.nota_combo.currentData()
