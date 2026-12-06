@@ -3,6 +3,7 @@
 # las mismas librerias:
 #   NexoERP.exe  la aplicacion (con ventana)
 #   Nexo-Servicio.exe      servicio de Windows de licencia (solo en el servidor)
+#   Nexo-ApiMovil.exe      servicio de Windows de la API de la app movil (solo en el servidor)
 # Las utilidades del instalador (Nexo-Herramientas.exe) van aparte: ver Herramientas.spec.
 # Construir con packaging\construir.ps1 (no llamar a pyinstaller a mano: antes hay que generar
 # app/licencia_embebida.py).
@@ -42,10 +43,12 @@ def analisis(script):
 
 a_app = analisis("app_gui.py")
 a_servicio = analisis("servicio.py")
+a_api_movil = analisis("servicio_api_movil.py")
 
 MERGE(
     (a_app, "NexoERP", "NexoERP"),
     (a_servicio, "Nexo-Servicio", "Nexo-Servicio"),
+    (a_api_movil, "Nexo-ApiMovil", "Nexo-ApiMovil"),
 )
 
 exe_app = EXE(
@@ -65,6 +68,14 @@ exe_servicio = EXE(
     name="Nexo-Servicio",
     console=True,  # consola: permite `Nexo-Servicio.exe debug`; como servicio no se muestra
 )
+exe_api_movil = EXE(
+    PYZ(a_api_movil.pure),
+    a_api_movil.scripts,
+    [],
+    exclude_binaries=True,
+    name="Nexo-ApiMovil",
+    console=True,  # consola: permite `Nexo-ApiMovil.exe debug`; como servicio no se muestra
+)
 COLLECT(
     exe_app,
     a_app.binaries,
@@ -72,5 +83,8 @@ COLLECT(
     exe_servicio,
     a_servicio.binaries,
     a_servicio.datas,
+    exe_api_movil,
+    a_api_movil.binaries,
+    a_api_movil.datas,
     name="NexoERP",
 )

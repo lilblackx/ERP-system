@@ -41,6 +41,8 @@
 ; actualizar, el instalador migra el servicio y la regla (ver InstalarServicioYFirewall).
 #define Servicio "NexoERPLicencia"
 #define ServicioAnterior "DistribuidoraDJLicencia"
+; Servicio de la API de la app movil: escucha solo en 127.0.0.1, por eso no lleva regla de firewall.
+#define ServicioApi "NexoERPApiMovil"
 #define ReglaFirewall "Nexo ERP - SQL Server"
 #define ReglaFirewallAnterior "Distribuidora DJ - SQL Server"
 ; Tarea programada que copia los respaldos a Google Drive (la crea Nexo-Herramientas.exe, comando "respaldos").
@@ -135,6 +137,8 @@ Filename: "{app}\NexoERP.exe"; Description: "Abrir {#Nombre}"; Flags: postinstal
 Filename: "{sys}\sc.exe"; Parameters: "stop {#Servicio}"; Flags: runhidden; RunOnceId: "DetenerServicio"
 Filename: "{sys}\sc.exe"; Parameters: "delete {#Servicio}"; Flags: runhidden; RunOnceId: "BorrarServicio"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#ReglaFirewall}"""; Flags: runhidden; RunOnceId: "BorrarFirewall"
+Filename: "{sys}\sc.exe"; Parameters: "stop {#ServicioApi}"; Flags: runhidden; RunOnceId: "DetenerServicioApi"
+Filename: "{sys}\sc.exe"; Parameters: "delete {#ServicioApi}"; Flags: runhidden; RunOnceId: "BorrarServicioApi"
 Filename: "{sys}\sc.exe"; Parameters: "stop {#ServicioAnterior}"; Flags: runhidden; RunOnceId: "DetenerServicioAnterior"
 Filename: "{sys}\sc.exe"; Parameters: "delete {#ServicioAnterior}"; Flags: runhidden; RunOnceId: "BorrarServicioAnterior"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#ReglaFirewallAnterior}"""; Flags: runhidden; RunOnceId: "BorrarFirewallAnterior"
@@ -148,6 +152,7 @@ Filename: "{sys}\certutil.exe"; Parameters: "-delstore TrustedPublisher ""{#Cert
 const
   NOMBRE_SERVICIO = '{#Servicio}';
   NOMBRE_SERVICIO_ANTERIOR = '{#ServicioAnterior}';
+  NOMBRE_SERVICIO_API = '{#ServicioApi}';
   REGLA_FIREWALL = '{#ReglaFirewall}';
   REGLA_FIREWALL_ANTERIOR = '{#ReglaFirewallAnterior}';
   BM_CLICK = $00F5;
@@ -803,9 +808,10 @@ end;
 procedure InstalarServicioYFirewall;
 var
   Res: Integer;
-  Exe, Puerto: String;
+  Exe, ExeApi, Puerto: String;
 begin
   Exe := ExpandConstant('{app}\Nexo-Servicio.exe');
+  ExeApi := ExpandConstant('{app}\Nexo-ApiMovil.exe');
   { Actualizacion desde una version que lo llamaba "Distribuidora DJ": se quita el servicio anterior
     (apuntaba a un ejecutable que ya no existe) y mas abajo se crea el nuevo. Si no existe, no pasa nada. }
   Exec(ExpandConstant('{sys}\sc.exe'), 'stop ' + NOMBRE_SERVICIO_ANTERIOR, '', SW_HIDE, ewWaitUntilTerminated, Res);
@@ -828,6 +834,28 @@ begin
          '', SW_HIDE, ewWaitUntilTerminated, Res);
   end;
   Exec(ExpandConstant('{sys}\sc.exe'), 'start ' + NOMBRE_SERVICIO, '', SW_HIDE, ewWaitUntilTerminated, Res);
+
+  { API de la app movil. Si el servicio ya existe se conserva y solo se reinicia para que tome el ejecutable nuevo
+    (sc start no hace nada si ya esta corriendo, por eso se detiene antes). El secreto de los tokens lo crea la
+    propia API la primera vez que arranca. }
+  if not Exec(ExpandConstant('{sys}\sc.exe'), 'query ' + NOMBRE_SERVICIO_API, '', SW_HIDE, ewWaitUntilTerminated, Res) or (Res <> 0) then
+  begin
+    Exec(ExpandConstant('{sys}\sc.exe'),
+         'create ' + NOMBRE_SERVICIO_API + ' binPath= "\"' + ExeApi + '\"" start= auto DisplayName= "Nexo ERP - API movil"',
+         '', SW_HIDE, ewWaitUntilTerminated, Res);
+    Exec(ExpandConstant('{sys}\sc.exe'),
+         'description ' + NOMBRE_SERVICIO_API + ' "Sirve la API de la app movil de vendedores de Nexo ERP (solo en este equipo, detras de HTTPS)."',
+         '', SW_HIDE, ewWaitUntilTerminated, Res);
+    Exec(ExpandConstant('{sys}\sc.exe'),
+         'failure ' + NOMBRE_SERVICIO_API + ' reset= 86400 actions= restart/60000/restart/60000/restart/60000',
+         '', SW_HIDE, ewWaitUntilTerminated, Res);
+  end
+  else
+  begin
+    Exec(ExpandConstant('{sys}\sc.exe'), 'stop ' + NOMBRE_SERVICIO_API, '', SW_HIDE, ewWaitUntilTerminated, Res);
+    Sleep(3000); { que termine de detenerse antes de volver a arrancarlo }
+  end;
+  Exec(ExpandConstant('{sys}\sc.exe'), 'start ' + NOMBRE_SERVICIO_API, '', SW_HIDE, ewWaitUntilTerminated, Res);
 
   { Puerto de SQL Server abierto para las estaciones (solo si se indico un puerto fijo). }
   if not EsActualizacion then

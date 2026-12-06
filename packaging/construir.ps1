@@ -102,12 +102,12 @@ Write-Host "==> PyInstaller (herramientas del instalador)..." -ForegroundColor C
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller fallo (herramientas)." }
 $dist = Join-Path $build "dist\NexoERP"
 $herramientas = Join-Path $build "herramientas\Nexo-Herramientas.exe"
-foreach ($ruta in (Join-Path $dist "NexoERP.exe"), (Join-Path $dist "Nexo-Servicio.exe"), $herramientas) {
+foreach ($ruta in (Join-Path $dist "NexoERP.exe"), (Join-Path $dist "Nexo-Servicio.exe"), (Join-Path $dist "Nexo-ApiMovil.exe"), $herramientas) {
     if (-not (Test-Path $ruta)) { throw "Falta $ruta" }
 }
 
 if ($firmar) { Write-Host "==> Firmando ejecutables..." -ForegroundColor Cyan }
-Firmar @((Join-Path $dist "NexoERP.exe"), (Join-Path $dist "Nexo-Servicio.exe"), $herramientas)
+Firmar @((Join-Path $dist "NexoERP.exe"), (Join-Path $dist "Nexo-Servicio.exe"), (Join-Path $dist "Nexo-ApiMovil.exe"), $herramientas)
 
 if ($SoloEmpaquetar) { Write-Host "Listo (solo empaquetado): $dist" -ForegroundColor Green; return }
 
