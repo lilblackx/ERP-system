@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../services/session.dart';
-import 'home_screen.dart';
-import 'login_screen.dart';
+import 'services/session.dart';
+import 'screens/home_screen.dart';
+import 'screens/login_screen.dart';
 
 class AppGate extends StatelessWidget {
   const AppGate({super.key});

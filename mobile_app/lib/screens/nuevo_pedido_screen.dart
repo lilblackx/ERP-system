@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
+import '../precios.dart';
 import '../services/session.dart';
 
 class NuevoPedidoScreen extends StatefulWidget {
@@ -16,18 +17,26 @@ class _ItemPedido {
 
   final Map<String, dynamic> producto;
   final TextEditingController cantidad = TextEditingController(text: '1');
-  final TextEditingController precio = TextEditingController();
   String tipoVenta = 'unidad';
 
-  double get total {
-    final c = double.tryParse(cantidad.text.replaceAll(',', '.')) ?? 0;
-    final p = double.tryParse(precio.text.replaceAll(',', '.')) ?? 0;
-    return c * p;
+  double get cantidadNumero => numero(cantidad.text) ?? 0;
+
+  /// Precio de lista de la linea (el servidor fija el precio del vendedor, aqui solo se muestra).
+  double get precio => precioDeLista(producto, tipoVenta) ?? 0;
+
+  double get total => cantidadNumero * precio;
+
+  /// Unidades de inventario que pide la linea: un bulto trae las unidades de su caja.
+  double get unidadesPedidas => unidadesDeLinea(producto, tipoVenta, cantidadNumero);
+
+  /// True si pide mas de lo que hay disponible (el servidor tiene la ultima palabra).
+  bool get excedeDisponible {
+    final disponible = numero(producto['disponible_unidades']);
+    return disponible != null && unidadesPedidas > disponible;
   }
 
   void dispose() {
     cantidad.dispose();
-    precio.dispose();
   }
 }
 
@@ -102,9 +111,13 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
       );
       return;
     }
-    final item = _ItemPedido(producto);
-    item.precio.text = producto['precio_1']?.toString() ?? '0';
-    setState(() => _items.add(item));
+    if (precioDeLista(producto, 'unidad') == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ese producto no tiene precio de venta configurado')),
+      );
+      return;
+    }
+    setState(() => _items.add(_ItemPedido(producto)));
   }
 
   double get _total => _items.fold(0, (total, item) => total + item.total);
@@ -119,11 +132,15 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
       return;
     }
     for (final item in _items) {
-      final cantidad = double.tryParse(item.cantidad.text.replaceAll(',', '.'));
-      final precio = double.tryParse(item.precio.text.replaceAll(',', '.'));
-      if (cantidad == null || cantidad <= 0 || precio == null || precio <= 0) {
+      if (item.cantidadNumero <= 0) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Revise cantidades y precios: deben ser mayores a cero')),
+          const SnackBar(content: Text('Revise las cantidades: deben ser mayores a cero')),
+        );
+        return;
+      }
+      if (item.tipoVenta == 'bulto' && unidadesPorCaja(item.producto) == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${item.producto['nombre']} no tiene caja configurada: pídalo por unidad')),
         );
         return;
       }
@@ -146,7 +163,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
               (item) => {
                 'id_producto': item.producto['id_producto'],
                 'cantidad': item.cantidad.text.replaceAll(',', '.'),
-                'precio_unitario': item.precio.text.replaceAll(',', '.'),
+                // Sin precio: el servidor pone el de lista.
                 'tipo_venta': item.tipoVenta,
               },
             )
@@ -239,7 +256,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                         dense: true,
                         title: Text(producto['nombre']?.toString() ?? ''),
                         subtitle: Text('Disponible: ${producto['disponible_unidades'] ?? '0'}'),
-                        trailing: Text('\$${producto['precio_1'] ?? '-'}'),
+                        trailing: Text('Caja: \$${producto['precio_1'] ?? '-'}'),
                         onTap: () => _agregarProducto(producto),
                       );
                     },
@@ -282,9 +299,13 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                               child: DropdownButtonFormField<String>(
                                 value: item.tipoVenta,
                                 decoration: const InputDecoration(labelText: 'Tipo', isDense: true),
-                                items: const [
-                                  DropdownMenuItem(value: 'unidad', child: Text('Unidad')),
-                                  DropdownMenuItem(value: 'bulto', child: Text('Bulto')),
+                                items: [
+                                  const DropdownMenuItem(value: 'unidad', child: Text('Unidad')),
+                                  DropdownMenuItem(
+                                    value: 'bulto',
+                                    enabled: unidadesPorCaja(item.producto) != null,
+                                    child: const Text('Bulto'),
+                                  ),
                                 ],
                                 onChanged: (value) => setState(() => item.tipoVenta = value ?? 'unidad'),
                               ),
@@ -292,12 +313,16 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                           ],
                         ),
                         const SizedBox(height: 8),
-                        TextField(
-                          controller: item.precio,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Precio unitario', prefixText: '\$ ', isDense: true),
-                          onChanged: (_) => setState(() {}),
+                        Text(
+                          'Precio de lista: \$${item.precio.toStringAsFixed(2)} por ${item.tipoVenta}',
+                          style: Theme.of(context).textTheme.bodyMedium,
                         ),
+                        if (item.excedeDisponible)
+                          Text(
+                            'Pide ${item.unidadesPedidas.toStringAsFixed(2)} unidades y hay '
+                            '${item.producto['disponible_unidades']} disponibles',
+                            style: TextStyle(color: Theme.of(context).colorScheme.error),
+                          ),
                         Align(
                           alignment: Alignment.centerRight,
                           child: Text('Subtotal: \$${item.total.toStringAsFixed(2)}'),

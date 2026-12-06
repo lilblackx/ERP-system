@@ -4,4 +4,7 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Solo en debug: el emulador habla con la API local por http://10.0.2.2. En release el trafico sin cifrar
+         queda prohibido (main/AndroidManifest.xml) y la app exige https. -->
+    <application android:usesCleartextTraffic="true" />
 </manifest>

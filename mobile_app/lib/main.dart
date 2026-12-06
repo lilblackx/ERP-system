@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -11,6 +12,10 @@ const _apiBaseUrl = String.fromEnvironment(
 );
 
 void main() {
+  // Usuario, clave y token viajan en cada solicitud: en la version de produccion solo se admite https.
+  if (kReleaseMode && !_apiBaseUrl.startsWith('https://')) {
+    throw StateError('API_BASE_URL debe empezar con https:// en la version de produccion');
+  }
   runApp(
     ChangeNotifierProvider(
       create: (_) => Session(ApiClient(baseUrl: _apiBaseUrl))..initialize(),
