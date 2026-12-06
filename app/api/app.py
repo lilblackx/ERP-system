@@ -1,3 +1,12 @@
+"""API de la app movil de vendedores: una capa fina sobre los servicios de `app/services`.
+
+IMPORTANTE: los endpoints y sus dependencias son `def`, NO `async def`. Los servicios usan SQLAlchemy y pyodbc
+sincronos: FastAPI corre un `def` en un pool de hilos, pero un `async def` corre en el hilo del bucle de eventos, y
+una sola consulta lenta (o un lock de SQL Server) congelaria la API entera para todos los vendedores.
+`tests/api/test_api_movil.py` falla si algun endpoint se vuelve `async def`.
+"""
+
+import hashlib
 import os
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -5,11 +14,13 @@ from decimal import Decimal
 from typing import Annotated
 
 import jwt
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.api.limite import LimiteDeSolicitudes
+from app.config import desproteger_clave
 from app.db.models import Cliente, FacturaVenta, Inventario, ProductoPrecio, Usuario, Vendedor
 from app.db.session import SessionLocal
 from app.services.auth import CuentaBloqueadaError, authenticate
@@ -23,13 +34,23 @@ app = FastAPI(title="NexoERP - App móvil", version="1.0.0")
 security = HTTPBearer(auto_error=False)
 TOKEN_TTL = timedelta(hours=12)
 
+# Limites por cliente (IP) y, en recuperar clave, por usuario. Detras de un proxy (Tailscale Serve) todas las
+# solicitudes llegan desde 127.0.0.1: por eso los topes por IP son holgados y el que protege a cada usuario es el
+# de `usuario`. Se pueden ajustar con la variable de entorno sin tocar el codigo.
+_VENTANA_SEG = 15 * 60
+_limite_login = LimiteDeSolicitudes(int(os.getenv("API_MOVIL_MAX_LOGIN", "60")), _VENTANA_SEG)
+_limite_recuperar_ip = LimiteDeSolicitudes(int(os.getenv("API_MOVIL_MAX_RECUPERAR_IP", "30")), _VENTANA_SEG)
+_limite_recuperar_usuario = LimiteDeSolicitudes(int(os.getenv("API_MOVIL_MAX_RECUPERAR_USUARIO", "5")), _VENTANA_SEG)
+
 
 class ItemPedido(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id_producto: int = Field(gt=0)
     cantidad: Decimal = Field(gt=0)
-    precio_unitario: Decimal = Field(gt=0)
+    # Se ignora: el precio de un vendedor lo fija el servidor con la lista (PedidoService.crear_pedido). Se sigue
+    # aceptando para no romper las versiones de la app que aun lo mandan.
+    precio_unitario: Decimal | None = Field(default=None, gt=0)
     tipo_venta: str = "unidad"
     descripcion: str | None = Field(default=None, max_length=255)
 
@@ -73,15 +94,36 @@ class RecuperarClaveVerificar(BaseModel):
 
 
 def _secret() -> str:
-    secret = os.getenv("APP_MOVIL_SECRET", "")
+    secret = os.getenv("APP_MOVIL_SECRET", "") or desproteger_clave(os.getenv("APP_MOVIL_SECRET_DPAPI", ""))
     if len(secret) < 32:
         raise HTTPException(500, "APP_MOVIL_SECRET debe configurarse con al menos 32 caracteres")
     return secret
 
 
-def _token(user_id: int) -> str:
+def _huella_de_clave(clave: str | None) -> str:
+    """Resumen corto de la clave guardada (su hash bcrypt, no la clave). Va dentro del token: al cambiar la clave el
+    resumen cambia y los tokens ya emitidos dejan de servir."""
+    return hashlib.sha256((clave or "").encode("utf-8")).hexdigest()[:16]
+
+
+def _token(usuario: Usuario) -> str:
     now = datetime.now(UTC)
-    return jwt.encode({"sub": str(user_id), "iat": now, "exp": now + TOKEN_TTL}, _secret(), algorithm="HS256")
+    claims = {
+        "sub": str(usuario.id_usuario),
+        "pv": _huella_de_clave(usuario.clave),
+        "iat": now,
+        "exp": now + TOKEN_TTL,
+    }
+    return jwt.encode(claims, _secret(), algorithm="HS256")
+
+
+def _ip(request: Request) -> str:
+    return request.client.host if request.client else "desconocida"
+
+
+def _limitar(limite: LimiteDeSolicitudes, clave: str) -> None:
+    if not limite.permitir(clave):
+        raise HTTPException(429, "Demasiadas solicitudes. Intente de nuevo en unos minutos.")
 
 
 def _decimal(value) -> str | None:
@@ -107,14 +149,22 @@ def _current_user(
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(401, "Autenticación requerida")
     try:
-        payload = jwt.decode(credentials.credentials, _secret(), algorithms=["HS256"])
+        payload = jwt.decode(
+            credentials.credentials,
+            _secret(),
+            algorithms=["HS256"],
+            options={"require": ["exp", "iat", "sub", "pv"]},
+        )
         user_id = int(payload["sub"])
+        huella = str(payload["pv"])
     except (jwt.PyJWTError, KeyError, ValueError):
         raise HTTPException(401, "Sesión inválida o expirada") from None
     with _session() as session:
         usuario = session.get(Usuario, user_id)
         if usuario is None or usuario.estado != "ACTIVO" or usuario.bloqueado_desde is not None:
             raise HTTPException(401, "Usuario inactivo o bloqueado")
+        if huella != _huella_de_clave(usuario.clave):
+            raise HTTPException(401, "Sesión inválida o expirada")
     return user_id
 
 
@@ -199,7 +249,8 @@ def _serializar_factura(factura: FacturaVenta) -> dict:
 
 
 @app.post("/api/movil/login")
-def login(datos: LoginRequest):
+def login(datos: LoginRequest, request: Request):
+    _limitar(_limite_login, _ip(request))
     with _session() as session:
         try:
             usuario = authenticate(session, datos.usuario, datos.clave, "LOGIN_MOVIL", "LOGIN_MOVIL_FALLIDO")
@@ -210,7 +261,7 @@ def login(datos: LoginRequest):
         rol = usuario.rol.nombre if usuario.rol else None
         vendedor = session.get(Vendedor, usuario.id_vendedor_usuario) if usuario.id_vendedor_usuario else None
         return {
-            "token": _token(usuario.id_usuario),
+            "token": _token(usuario),
             "usuario": {
                 "id": usuario.id_usuario,
                 "nombre": " ".join(filter(None, [usuario.nombre, usuario.apellido])) or usuario.nombre_usuario,
@@ -320,7 +371,7 @@ def producto(id_producto: int, usuario_id: Annotated[int, Depends(_current_user)
         try:
             producto = ProductoService.obtener(session, id_producto, usuario_id)
             if producto is None:
-                raise ValueError("Producto no encontrado")
+                raise HTTPException(404, "Producto no encontrado")
             precio = PrecioService.obtener_precio(session, id_producto, usuario_id)
             data = _serializar_producto(producto, {id_producto: precio} if precio else {})
             reservado = reservado_por_producto(session, [id_producto])[id_producto]
@@ -329,6 +380,24 @@ def producto(id_producto: int, usuario_id: Annotated[int, Depends(_current_user)
             return data
         except (PermisoDenegadoError, ValueError) as exc:
             raise _error(exc) from exc
+
+
+@app.get("/api/movil/tasa")
+def tasa(usuario_id: Annotated[int, Depends(_current_user)]):
+    from app.services.tasas import TasaService
+
+    with _session() as session:
+        try:
+            actual = TasaService.obtener_tasa_actual(session, usuario_id)
+        except (PermisoDenegadoError, ValueError) as exc:
+            raise _error(exc) from exc
+        if actual is None:
+            raise HTTPException(404, "Aún no hay una tasa registrada")
+        return {
+            "fecha": _datetime(actual["fecha_tasa"]),
+            "bcv": _decimal(actual["tasa_bcv"]),
+            "paralelo": _decimal(actual["tasa_paralelo"]),
+        }
 
 
 @app.get("/api/movil/pedidos")
@@ -410,7 +479,9 @@ def anular_pedido(
 
 
 @app.post("/api/movil/recuperar-clave/solicitar")
-def solicitar_recuperar_clave(datos: RecuperarClaveSolicitar):
+def solicitar_recuperar_clave(datos: RecuperarClaveSolicitar, request: Request):
+    _limitar(_limite_recuperar_ip, _ip(request))
+    _limitar(_limite_recuperar_usuario, f"solicitar:{datos.usuario.strip().lower()}")
     with _session() as session:
         try:
             mensaje = RecuperacionAccesoService.solicitar_codigo_recuperacion(session, datos.usuario)
@@ -420,7 +491,8 @@ def solicitar_recuperar_clave(datos: RecuperarClaveSolicitar):
 
 
 @app.post("/api/movil/recuperar-clave/verificar")
-def verificar_recuperar_clave(datos: RecuperarClaveVerificar):
+def verificar_recuperar_clave(datos: RecuperarClaveVerificar, request: Request):
+    _limitar(_limite_recuperar_ip, _ip(request))
     with _session() as session:
         try:
             RecuperacionAccesoService.verificar_codigo_y_cambiar_clave(

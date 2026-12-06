@@ -27,8 +27,8 @@ una capa fina sobre los servicios que ya existen.
 |---|---|---|
 | 1 | Backend de pedidos: migración, servicio, reserva de stock, integración con la factura | **Hecha y commiteada** (3 commits) |
 | 2 | Módulo "Pedidos" del escritorio y factura desde un pedido | **Hecha, sin commitear** |
-| 3 | API HTTPS (FastAPI) sobre los servicios | Pendiente |
-| 4 | App Android (Flutter) | Pendiente |
+| 3 | API HTTPS (FastAPI) sobre los servicios | **Hecha** (`app/api`, commit `c353997` + endurecimiento de 2026-12-06, ver 5) |
+| 4 | App Android (Flutter) | Hecha en `mobile_app/` (commit `c353997`), sin compilar en este equipo |
 | 5 | Acceso desde la calle, instalador, firewall, distribución de la app | Pendiente (decisión abierta, ver 5) |
 
 Verificación al cierre de la Fase 2: suite completa **2 771 tests en verde** (`pytest -n 6 --dist loadfile`, 4 min 8 s),
@@ -108,7 +108,37 @@ apartado (`stock: 42.00 Und | 8 apartadas`) y "Agregar" valida contra eso.
 
 ## 5. Qué falta
 
-**Fase 3 — API HTTPS.** FastAPI en el PC servidor, solo HTTPS (sin puerto HTTP ni redirección). Login con la lógica de
+**Fase 3 — endurecimiento hecho (2026-12-06).** Tests en `tests/api/` (81, contra SQL Server real).
+- **Precio:** el de un vendedor lo fija el servidor con la lista (`PedidoService.crear_pedido`; por unidad, la caja
+  entre sus unidades). El `precio_unitario` del celular se ignora. Caja y admin sí pueden fijarlo.
+- **Token:** exige `exp`, `iat`, `sub` y `pv`. `pv` es una huella de la clave guardada: cambiar o restablecer la clave
+  invalida los tokens ya emitidos. Usuario inactivo o bloqueado también.
+- **Límites** (`app/api/limite.py`, en memoria): login y recuperar clave por IP, y solicitar código por usuario
+  (5 cada 15 min). Detrás de Tailscale Serve todas las IP llegan como 127.0.0.1: por eso el tope por usuario es el
+  que protege de verdad. Valores ajustables con `API_MOVIL_MAX_*` (ver `.env.example`).
+- **Arranque:** `python -m app.api` (consola) o el servicio de Windows `python -m app.servicio_api_movil instalar`.
+  Escucha solo en `127.0.0.1` (no hay opción para cambiarlo) y no necesita regla de firewall. Instala la compuerta de
+  licencia y revisa migraciones al día. Solo corre en un equipo SERVIDOR.
+- **HTTPS en el celular:** `usesCleartextTraffic="false"` en release (solo el debug lo permite) y la app se niega a
+  arrancar en release si `API_BASE_URL` no empieza con `https://`. **Sin compilar:** no hay Flutter en este equipo.
+- **async:** `app/api/app.py` documenta que los endpoints son `def`; un test falla si alguno (o una dependencia) pasa a
+  `async def`.
+
+- **Tasa:** `GET /api/movil/tasa` (BCV y paralelo de la última registrada; permiso `tasas:ver`).
+- **Auditoría:** ya existía. El login móvil queda como `LOGIN_MOVIL` / `LOGIN_MOVIL_FALLIDO`, y crear y anular pedidos
+  los audita `PedidoService` (`CREAR_PEDIDO`, etc.) con el usuario del token.
+- **Instalador (sin compilar):** `Nexo-ApiMovil.exe` (`packaging/entradas/servicio_api_movil.py`) entra en
+  `NexoERP.spec`, `construir.ps1` (verifica y firma) e `instalador.iss` (crea, reinicia y desinstala el servicio
+  `NexoERPApiMovil`, solo en SERVIDOR). El secreto de los tokens lo genera la propia API al primer arranque y lo guarda
+  con DPAPI en `config.env` (`APP_MOVIL_SECRET_DPAPI`); el instalador no lo conoce. **No se pudo probar:** en este
+  equipo faltan PyInstaller e Inno Setup. Construir el instalador y probar el arranque del servicio en una VM.
+
+**Sigue pendiente:** construir y probar el instalador; compilar la app Flutter (hay que instalar Flutter) con
+`--dart-define=API_BASE_URL=https://...`; publicar con Tailscale Serve
+(`tailscale serve --bg --https=443 http://127.0.0.1:8000`) y probarlo con un celular real; la Fase 5 (distribución del
+APK, acceso desde la calle) sigue con la decisión abierta.
+
+**Fase 3 original — API HTTPS.** FastAPI en el PC servidor, solo HTTPS (sin puerto HTTP ni redirección). Login con la lógica de
 `auth.py` (incluido el bloqueo escalonado), token con expiración, endpoints mínimos: `login`, `clientes` (los suyos),
 `productos` con precio y stock, `pedidos` (crear, listar, anular) y `tasa`. El proceso debe instalar la compuerta de
 licencia (`instalar_gate`) y auditar lo que viene del móvil. **El servidor debe fijar o acotar el precio:** hoy

@@ -5,11 +5,14 @@
 # Uso: pip install -r requirements-dev-lock.txt
 
 -r requirements-lock.txt
+certifi==2026.11.20
 cfgv==3.5.0
 colorama==0.4.6
 distlib==0.4.3
 execnet==2.1.2
 filelock==3.32.4
+httpcore==1.0.9
+httpx==0.29.0
 identify==2.6.19
 iniconfig==2.3.0
 nodeenv==1.10.0

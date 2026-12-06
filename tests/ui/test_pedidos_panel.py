@@ -20,6 +20,7 @@ from app.ui.sidebar import SECCIONES
 from tests.factories import asignar_permiso, crear_rol, crear_usuario
 from tests.services.test_pedidos import (
     _crear,
+    _crear_como_admin,
     _escenario,
     _items,
     _permiso_pedidos,
@@ -79,7 +80,7 @@ def test_el_modulo_esta_registrado_en_la_ventana_el_menu_y_el_permiso():
 def test_el_listado_muestra_cada_pedido_con_su_total_y_su_estado(qtbot, db_session):
     esc = _escenario(db_session)
     lineas = _items(esc, cantidad=2, precio="10.00") + _items(esc, cantidad=1, precio="5.00")
-    uno = _crear(db_session, esc, items=lineas)
+    uno = _crear_como_admin(db_session, esc, items=lineas)  # caja fija el precio; el vendedor no
 
     panel = _panel(qtbot, db_session, esc.admin)
 
@@ -284,7 +285,8 @@ def test_ver_detalle_abre_el_dialogo_con_los_datos_del_pedido(qtbot, db_session,
 
 def test_el_dialogo_de_detalle_muestra_las_lineas_el_total_y_el_estado(qtbot, db_session):
     esc = _escenario(db_session, stock=100, cantidad_caja=Decimal("12"))
-    pedido = _crear(db_session, esc, items=_items(esc, cantidad=2, tipo_venta="bulto") + _items(esc, cantidad=3))
+    items = _items(esc, cantidad=2, tipo_venta="bulto") + _items(esc, cantidad=3)
+    pedido = _crear_como_admin(db_session, esc, items=items)
     datos = PedidoService.detalle_pedido(db_session, pedido.id_pedido, esc.admin.id_usuario)
 
     dialogo = PedidoDetalleDialog(datos)

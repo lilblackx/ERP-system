@@ -18,13 +18,13 @@ ve y anula los suyos mientras no estan aprobados. Se aplica aqui, en el servicio
 """
 
 import logging
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from sqlalchemy import func, literal_column, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from app.db.models import Cliente, Inventario, Pedido, PedidoDetalle, Vendedor
+from app.db.models import Cliente, Inventario, Pedido, PedidoDetalle, ProductoPrecio, Vendedor
 from app.services.alcance_vendedor import vendedor_propio
 from app.services.auditoria import AuditoriaService
 from app.services.db_utils import aplicar_lock_timeout, confirmar_transaccion, traducir_error_trigger
@@ -32,6 +32,7 @@ from app.services.paginacion import paginar
 from app.services.permisos import PermisoDenegadoError, require_permiso
 from app.services.reservas_stock import reservado_por_producto, unidades_de_linea
 from app.services.ventas import VentaService
+from app.utils.decimal_utils import to_decimal
 
 logger = logging.getLogger(__name__)
 
@@ -63,9 +64,10 @@ def _a_decimal(valor, campo: str, tope: Decimal) -> Decimal:
     return numero
 
 
-def _normalizar_items(items: list[dict]) -> list[dict]:
+def _normalizar_items(items: list[dict], precio_lo_fija_el_servidor: bool = False) -> list[dict]:
     """Valida y normaliza las lineas: cantidad y precio como Decimal > 0, tipo_venta 'bulto' o 'unidad'
-    (por defecto 'unidad', igual que una linea de factura sin tipo)."""
+    (por defecto 'unidad', igual que una linea de factura sin tipo). Si el precio lo fija el servidor, el que traiga
+    la linea se descarta sin mirarlo (queda en 0 hasta que `crear_pedido` pone el de lista)."""
     if not items:
         raise ValueError("El pedido debe tener al menos un item")
     normalizados = []
@@ -73,11 +75,14 @@ def _normalizar_items(items: list[dict]) -> list[dict]:
         if not item.get("id_producto"):
             raise ValueError("Cada item requiere id_producto")
         cantidad = _a_decimal(item.get("cantidad"), "cantidad", _TOPE_CANTIDAD)
-        precio = _a_decimal(item.get("precio_unitario"), "precio_unitario", _TOPE_PRECIO)
         if cantidad <= 0:
             raise ValueError("Cada item requiere una cantidad mayor a cero")
-        if precio <= 0:
-            raise ValueError("Cada item requiere un precio_unitario mayor a cero")
+        if precio_lo_fija_el_servidor:
+            precio = Decimal("0")
+        else:
+            precio = _a_decimal(item.get("precio_unitario"), "precio_unitario", _TOPE_PRECIO)
+            if precio <= 0:
+                raise ValueError("Cada item requiere un precio_unitario mayor a cero")
         tipo_venta = item.get("tipo_venta") or "unidad"
         if tipo_venta not in _TIPOS_VENTA:
             raise ValueError("tipo_venta debe ser 'bulto' o 'unidad'")
@@ -91,6 +96,15 @@ def _normalizar_items(items: list[dict]) -> list[dict]:
             }
         )
     return normalizados
+
+
+def _precio_de_lista(producto: Inventario, precio_lista, tipo_venta: str) -> Decimal:
+    """Precio por bulto o por unidad que `emitir_factura` toma como precio de lista: el de la caja, y por unidad el de
+    la caja entre sus unidades (mismo calculo que `_precio_lista_del_item` en ventas.py)."""
+    precio = to_decimal(precio_lista)
+    if tipo_venta == "unidad" and producto.cantidad_caja and producto.cantidad_caja > 1:
+        precio = precio / to_decimal(producto.cantidad_caja)
+    return precio.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def _bloquear_producto(session: Session, id_producto: int) -> Inventario:
@@ -145,6 +159,9 @@ class PedidoService:
 
         `items`: [{"id_producto", "cantidad", "precio_unitario", "tipo_venta": "bulto"|"unidad", "descripcion"?}].
         Un usuario vendedor siempre crea el pedido a su nombre (`id_vendedor` se ignora); caja/admin deben indicarlo.
+        El precio de un vendedor lo fija el servidor con el precio de lista (el `precio_unitario` que mande el celular
+        se ignora): uno mayor inflaria la comision (venta - lista) y nadie lo detendria al facturar. Caja/admin si
+        pueden fijarlo, y un descuento sigue pasando por la autorizacion de `emitir_factura`.
         `id_cliente_local` es el identificador que genera la app movil: reenviar el mismo pedido devuelve el que
         ya existe en vez de duplicarlo (el envio se corto despues de llegar al servidor)."""
         require_permiso(session, id_usuario, "pedidos", "crear")
@@ -185,7 +202,7 @@ class PedidoService:
         if id_cliente_local is not None and len(id_cliente_local) > 64:
             raise ValueError("id_cliente_local no puede superar 64 caracteres")
 
-        lineas = _normalizar_items(items)
+        lineas = _normalizar_items(items, precio_lo_fija_el_servidor=propio is not None)
 
         # Productos en orden de id: dos pedidos concurrentes que comparten productos y los cargaron en distinto
         # orden tomarian los locks cruzados y SQL Server abortaria uno por deadlock.
@@ -193,8 +210,20 @@ class PedidoService:
         productos: dict[int, Inventario] = {}
         for id_producto in sorted({linea["id_producto"] for linea in lineas}):
             productos[id_producto] = _bloquear_producto(session, id_producto)
+        precios_lista = {}
+        if propio is not None:
+            precios_lista = {
+                precio.id_producto: precio.precio_venta
+                for precio in session.query(ProductoPrecio).filter(ProductoPrecio.id_producto.in_(productos)).all()
+            }
         for linea in lineas:
             producto = productos[linea["id_producto"]]
+            if propio is not None:
+                if linea["id_producto"] not in precios_lista:
+                    raise ValueError(f"'{producto.nombre_producto}' no tiene precio de venta configurado")
+                linea["precio_unitario"] = _precio_de_lista(
+                    producto, precios_lista[linea["id_producto"]], linea["tipo_venta"]
+                )
             # El trigger de factura_detalle descuenta `cantidad * cantidad_caja` por un bulto: sin cajas
             # configuradas descontaria 0 y el pedido apartaria unidades que la factura nunca bajaria.
             if linea["tipo_venta"] == "bulto" and not producto.cantidad_caja:

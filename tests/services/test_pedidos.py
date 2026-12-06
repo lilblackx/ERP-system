@@ -77,6 +77,19 @@ def _crear(db, esc, cantidad=5, **kw):
     )
 
 
+def _crear_como_admin(db, esc, items, **kw):
+    """Pedido hecho por caja/admin: a diferencia del vendedor, fija el precio de cada linea (el del vendedor lo fija
+    el servidor con la lista)."""
+    return PedidoService.crear_pedido(
+        db,
+        id_usuario=esc.admin.id_usuario,
+        id_vendedor=esc.vendedor.id_vendedor,
+        id_cliente=kw.pop("id_cliente", esc.cliente.id_cliente),
+        items=items,
+        **kw,
+    )
+
+
 def _reservado(db, esc):
     return reservado_por_producto(db, [esc.producto.id_producto])[esc.producto.id_producto]
 
@@ -170,11 +183,45 @@ def test_una_cantidad_o_un_precio_no_finito_o_enorme_se_rechaza_con_valueerror(d
     esc = _escenario(db_session)
     item = {**_items(esc)[0], campo: valor}
 
+    # El precio solo se valida cuando lo manda caja/admin: el de un vendedor se descarta (ver el test de mas abajo).
     with pytest.raises(ValueError):
-        _crear(db_session, esc, items=[item])
+        _crear_como_admin(db_session, esc, items=[item])
 
     assert db_session.query(Pedido).count() == 0
     assert _reservado(db_session, esc) == Decimal("0")
+
+
+@pytest.mark.parametrize("enviado", ["0.01", "999.99", "NaN", "Infinity", "no-es-un-numero", None])
+def test_el_precio_de_un_vendedor_lo_fija_el_servidor_con_la_lista(db_session, enviado):
+    """Un precio mayor inflaria la comision (venta - lista) y nadie lo detendria al facturar; uno menor eludiria la
+    autorizacion de descuentos. El que mande el celular no cuenta, sea valido o no."""
+    esc = _escenario(db_session, stock=100, precio="24.00", cantidad_caja=Decimal("12"))
+    por_unidad = {**_items(esc, cantidad=6)[0], "precio_unitario": enviado}
+    por_bulto = {**_items(esc, cantidad=1, tipo_venta="bulto")[0], "precio_unitario": enviado}
+
+    pedido = _crear(db_session, esc, items=[por_unidad, por_bulto])
+
+    unidad, bulto = pedido.detalles
+    assert (unidad.precio_unitario, bulto.precio_unitario) == (Decimal("2.00"), Decimal("24.00"))
+
+
+def test_un_vendedor_no_puede_pedir_un_producto_sin_precio_de_lista(db_session):
+    esc = _escenario(db_session)
+    sin_precio = crear_producto(db_session, cantidad_unidad=50)
+    item = {**_items(esc)[0], "id_producto": sin_precio.id_producto}
+
+    with pytest.raises(ValueError, match="no tiene precio de venta"):
+        _crear(db_session, esc, items=[item])
+
+    assert db_session.query(Pedido).count() == 0
+
+
+def test_caja_o_admin_si_fijan_el_precio_del_pedido(db_session):
+    esc = _escenario(db_session, precio="20.00")
+
+    pedido = _crear_como_admin(db_session, esc, items=_items(esc, cantidad=2, precio="18.50"))
+
+    assert pedido.detalles[0].precio_unitario == Decimal("18.50")
 
 
 # -- Alcance y permisos ----------------------------------------------------------------------------------------
@@ -484,7 +531,7 @@ def test_convertir_exige_el_permiso_de_aprobar(db_session):
 
 def test_si_la_factura_falla_el_pedido_sigue_aprobado_y_apartando(db_session):
     esc = _escenario(db_session, stock=10, precio="20.00")
-    pedido = _crear(db_session, esc, cantidad=5, items=_items(esc, cantidad=5, precio="10.00"))  # bajo la lista
+    pedido = _crear_como_admin(db_session, esc, items=_items(esc, cantidad=5, precio="10.00"))  # bajo la lista
     PedidoService.aprobar_pedido(db_session, pedido.id_pedido, esc.admin.id_usuario)
 
     with pytest.raises((ValueError, PermisoDenegadoError)):
@@ -744,7 +791,7 @@ def test_el_mismo_envio_simultaneo_se_convierte_en_un_solo_pedido(db_session):
 
 def test_detalle_pedido_devuelve_datos_simples_con_las_lineas_y_el_total(db_session):
     esc = _escenario(db_session, stock=100, cantidad_caja=Decimal("12"))
-    pedido = _crear(
+    pedido = _crear_como_admin(
         db_session,
         esc,
         items=_items(esc, cantidad=2, tipo_venta="bulto") + _items(esc, cantidad=3, precio="5.00"),
@@ -803,8 +850,10 @@ def test_datos_para_facturar_pide_el_permiso_de_revisar_no_basta_con_ver(db_sess
 
 def test_el_listado_trae_el_total_de_cada_pedido(db_session):
     esc = _escenario(db_session)
-    _crear(db_session, esc, items=_items(esc, cantidad=2, precio="10.00") + _items(esc, cantidad=1, precio="5.00"))
-    _crear(db_session, esc, items=_items(esc, cantidad=4, precio="3.00"))
+    _crear_como_admin(
+        db_session, esc, items=_items(esc, cantidad=2, precio="10.00") + _items(esc, cantidad=1, precio="5.00")
+    )
+    _crear_como_admin(db_session, esc, items=_items(esc, cantidad=4, precio="3.00"), id_cliente_local="otro")
 
     pedidos = PedidoService.listar_pedidos(db_session, esc.admin.id_usuario)["items"]
 
