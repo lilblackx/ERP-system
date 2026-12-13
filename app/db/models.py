@@ -452,6 +452,11 @@ class FacturaVenta(Base):
     dias_credito_aplicados: Mapped[int | None] = mapped_column(Integer)
     motivo_dias_credito: Mapped[str | None] = mapped_column(String(255))
     autorizado_por_dias_credito: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
+    # Venta a credito con el cliente ya moroso (>=1 factura vencida con saldo): exige
+    # autorizacion de supervisor con permiso 'facturas_vencidas'/'crear' -- ver
+    # migrations/0116_facturas_vencidas_autorizacion.sql y VentaService.emitir_factura().
+    motivo_facturas_vencidas: Mapped[str | None] = mapped_column(String(255))
+    autorizado_por_facturas_vencidas: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
     modificado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
     # Vuelto (cambio) de una factura de contado cuando las formas de pago exceden
     # total_a_cobrar -- el excedente siempre se entrega al cliente (no hay "saldo a
@@ -480,6 +485,7 @@ class FacturaVenta(Base):
     modificador = relationship("Usuario", foreign_keys=[modificado_por])
     autorizador_descuento = relationship("Usuario", foreign_keys=[autorizado_por_descuento])
     autorizador_dias_credito = relationship("Usuario", foreign_keys=[autorizado_por_dias_credito])
+    autorizador_facturas_vencidas = relationship("Usuario", foreign_keys=[autorizado_por_facturas_vencidas])
     autorizador_vuelto = relationship("Usuario", foreign_keys=[autorizado_por_vuelto])
 
 

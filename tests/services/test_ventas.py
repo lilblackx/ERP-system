@@ -1535,6 +1535,8 @@ def test_listar_facturas_filtra_por_estado_vencida(db_session):
             }
         ],
         fecha_vencimiento=date.today() + timedelta(days=30),
+        motivo_facturas_vencidas="Cliente con pago pendiente",
+        id_autorizador_facturas_vencidas=admin.id_usuario,
     )
 
     resultado = VentaService.listar_facturas(db_session, estado="VENCIDA", id_usuario=admin.id_usuario)
@@ -3001,3 +3003,100 @@ def test_emitir_factura_numero_sigue_al_correlativo_no_al_id(db_session):
     n2 = int(segunda.numero_factura.removeprefix("FV-"))
     assert n2 == n1 + 1
     assert primera.numero_factura != segunda.numero_factura
+
+
+# --- facturas vencidas: autorizacion para vender a credito a un cliente moroso ---------
+
+
+def _factura_credito(session, admin, vendedor, cliente, producto, fecha_vencimiento=None, **kwargs):
+    return VentaService.emitir_factura(
+        session,
+        id_cliente=cliente.id_cliente,
+        id_usuario=admin.id_usuario,
+        id_vendedor=vendedor.id_vendedor,
+        condicion_pago="credito",
+        items=[{"id_producto": producto.id_producto, "cantidad": 1, "precio_unitario": "10.00"}],
+        fecha_vencimiento=fecha_vencimiento,
+        **kwargs,
+    )
+
+
+def _cliente_con_factura_vencida(db_session):
+    """Cliente con dias de credito y una factura a credito ya vencida con saldo."""
+    admin = crear_usuario_admin(db_session)
+    vendedor = crear_vendedor(db_session)
+    cliente = crear_cliente(db_session, limite_credito=1000)
+    producto = crear_producto(db_session, cantidad_unidad=100)
+    crear_precio_producto(db_session, producto, "10.00")
+    _factura_credito(
+        db_session,
+        admin,
+        vendedor,
+        cliente,
+        producto,
+        fecha_vencimiento=date.today() - timedelta(days=5),
+    )
+    return admin, vendedor, cliente, producto
+
+
+def test_emitir_factura_credito_con_cliente_moroso_exige_autorizacion(db_session):
+    admin, vendedor, cliente, producto = _cliente_con_factura_vencida(db_session)
+    assert VentaService.facturas_vencidas_cliente(db_session, cliente.id_cliente) == 1
+
+    # Sin motivo ni autorizador: bloquea antes de emitir.
+    with pytest.raises(ValueError, match="facturas vencidas"):
+        _factura_credito(db_session, admin, vendedor, cliente, producto)
+    # Con motivo pero sin supervisor: sigue bloqueada.
+    with pytest.raises(ValueError, match="autorizacion de un supervisor"):
+        _factura_credito(db_session, admin, vendedor, cliente, producto, motivo_facturas_vencidas="Cliente recupera")
+
+    factura = _factura_credito(
+        db_session,
+        admin,
+        vendedor,
+        cliente,
+        producto,
+        motivo_facturas_vencidas="Cliente con pagos puntuales",
+        id_autorizador_facturas_vencidas=admin.id_usuario,
+    )
+    assert factura.motivo_facturas_vencidas == "Cliente con pagos puntuales"
+    assert factura.autorizado_por_facturas_vencidas == admin.id_usuario
+
+
+def test_emitir_factura_contado_con_cliente_moroso_no_pide_autorizacion(db_session):
+    admin, vendedor, cliente, producto = _cliente_con_factura_vencida(db_session)
+
+    factura = VentaService.emitir_factura(
+        db_session,
+        id_cliente=cliente.id_cliente,
+        id_usuario=admin.id_usuario,
+        id_vendedor=vendedor.id_vendedor,
+        condicion_pago="contado",
+        pagos=pago_contado(db_session),
+        items=[{"id_producto": producto.id_producto, "cantidad": 1, "precio_unitario": "10.00"}],
+    )
+    assert factura.condicion_pago == "contado"
+    assert factura.autorizado_por_facturas_vencidas is None
+
+
+def test_facturas_vencidas_cliente_ignora_vigentes_y_pagadas(db_session):
+    admin = crear_usuario_admin(db_session)
+    vendedor = crear_vendedor(db_session)
+    cliente = crear_cliente(db_session, limite_credito=1000)
+    producto = crear_producto(db_session, cantidad_unidad=100)
+    crear_precio_producto(db_session, producto, "10.00")
+
+    # Vencimiento en el futuro: no es factura vencida.
+    _factura_credito(db_session, admin, vendedor, cliente, producto)
+    assert VentaService.facturas_vencidas_cliente(db_session, cliente.id_cliente) == 0
+
+    # Una segunda ya vencida si cuenta.
+    _factura_credito(
+        db_session,
+        admin,
+        vendedor,
+        cliente,
+        producto,
+        fecha_vencimiento=date.today() - timedelta(days=1),
+    )
+    assert VentaService.facturas_vencidas_cliente(db_session, cliente.id_cliente) == 1

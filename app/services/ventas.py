@@ -91,6 +91,30 @@ def _deuda_pendiente_cliente(session: Session, id_cliente: int) -> Decimal:
     return Decimal(str(deuda)) + Decimal(str(deuda_bcv))
 
 
+def _facturas_vencidas_cliente(session: Session, id_cliente: int, hoy: date | None = None) -> int:
+    """Cuantas facturas del cliente tienen una cuenta por cobrar abierta y vencida
+    (estado pendiente/parcial/vencida, saldo_pendiente>0, fecha_vencimiento pasada) --
+    normales y BCV. Una factura BCV deja su cuenta normal en saldo 0, asi que el
+    saldo_pendiente>0 evita contarla dos veces."""
+    hoy = hoy or date.today()
+    total = 0
+    for modelo in (CuentaPorCobrar, CuentaPorCobrarBCV):
+        total += (
+            session.query(func.count())
+            .select_from(modelo)
+            .join(FacturaVenta, FacturaVenta.id_factura == modelo.id_factura)
+            .filter(
+                FacturaVenta.id_cliente_factura == id_cliente,
+                modelo.estado.in_(("pendiente", "parcial", "vencida")),
+                modelo.saldo_pendiente > 0,
+                modelo.fecha_vencimiento < hoy,
+            )
+            .scalar()
+            or 0
+        )
+    return total
+
+
 def _saldo_por_cobrar(session: Session, id_factura: int, cxc: CuentaPorCobrar | None) -> Decimal:
     """Lo que le queda por pagar a una factura: en una BCV (tambien las de solo articulos BCV, sin porcentaje) la
     deuda esta en su cuenta BCV y la normal queda en cero."""
@@ -200,6 +224,8 @@ class VentaService:
         dias_credito_personalizados: int | None = None,
         motivo_dias_credito: str | None = None,
         id_autorizador_dias_credito: int | None = None,
+        motivo_facturas_vencidas: str | None = None,
+        id_autorizador_facturas_vencidas: int | None = None,
         metodo_vuelto: str | None = None,
         id_caja_vuelto: int | None = None,
         id_cuenta_bancaria_vuelto: int | None = None,
@@ -281,6 +307,22 @@ class VentaService:
                 fecha_vencimiento = date.today() + timedelta(days=dias_credito_aplicados)
         elif dias_credito_personalizados is not None:
             raise ValueError("dias_credito_personalizados solo aplica a condicion_pago='credito'")
+
+        # Venta a credito con el cliente ya moroso (>=1 factura vencida con saldo en CxC o
+        # CxC BCV): exige motivo + autorizacion de un supervisor con permiso
+        # 'facturas_vencidas'/'crear' -- mismo mecanismo que descuentos/dias de
+        # credito/vuelto. El chequeo corre antes de insertar la factura nueva, asi que la
+        # cuenta por cobrar que esta misma emision va a abrir no se cuenta.
+        requiere_autorizacion_vencidas = False
+        if condicion_pago == "credito" and _facturas_vencidas_cliente(session, id_cliente) > 0:
+            if not motivo_facturas_vencidas:
+                raise ValueError("El cliente tiene facturas vencidas: la venta a credito requiere un motivo")
+            if id_autorizador_facturas_vencidas is None:
+                raise ValueError(
+                    "El cliente tiene facturas vencidas y la venta a credito requiere autorizacion de un supervisor"
+                )
+            require_permiso(session, id_autorizador_facturas_vencidas, "facturas_vencidas", "crear")
+            requiere_autorizacion_vencidas = True
 
         if id_tasa is not None and session.get(ControlDeTasa, id_tasa) is None:
             raise ValueError("Tasa de cambio no encontrada")
@@ -656,6 +698,10 @@ class VentaService:
             dias_credito_aplicados=dias_credito_aplicados,
             motivo_dias_credito=(motivo_dias_credito if hubo_override_dias_credito else None),
             autorizado_por_dias_credito=(id_autorizador_dias_credito if hubo_override_dias_credito else None),
+            motivo_facturas_vencidas=(motivo_facturas_vencidas if requiere_autorizacion_vencidas else None),
+            autorizado_por_facturas_vencidas=(
+                id_autorizador_facturas_vencidas if requiere_autorizacion_vencidas else None
+            ),
         )
         session.add(factura)
         session.flush()
@@ -1035,6 +1081,13 @@ class VentaService:
         factura.saldo_a_favor_aplicado = saldo_a_favor_aplicado
         factura.saldo_por_cobrar_al_emitir = saldo_por_cobrar
         return factura
+
+    @staticmethod
+    def facturas_vencidas_cliente(session: Session, id_cliente: int) -> int:
+        """Facturas vencidas abiertas del cliente (CxC y CxC BCV) -- para que la UI avise
+        y pida la autorizacion ANTES de emitir; la validacion real sigue siendo la de
+        emitir_factura (aqui no se exige permiso: solo cuenta)."""
+        return _facturas_vencidas_cliente(session, id_cliente)
 
     @staticmethod
     def anular_factura(session: Session, id_factura: int, id_usuario: int | None, motivo: str) -> FacturaVenta:

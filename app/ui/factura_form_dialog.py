@@ -359,6 +359,8 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         self._motivo_descuento: str | None = None
         self._id_autorizador_dias_credito: int | None = None
         self._motivo_dias_credito: str | None = None
+        self._id_autorizador_facturas_vencidas: int | None = None
+        self._motivo_facturas_vencidas: str | None = None
         self._id_autorizador_vuelto: int | None = None
         self._referencia_vuelto: str | None = None
         self._cajas_abiertas_vuelto: list = []
@@ -2334,6 +2336,35 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
             self._id_autorizador_dias_credito = dialogo.usuario_autorizador.id_usuario
             self._motivo_dias_credito = dialogo.motivo
 
+        self._id_autorizador_facturas_vencidas = None
+        self._motivo_facturas_vencidas = None
+        if es_credito:
+            id_cliente = self.cliente_combo.currentData()
+            facturas_vencidas = (
+                VentaService.facturas_vencidas_cliente(self.session, id_cliente) if id_cliente is not None else 0
+            )
+            if facturas_vencidas > 0:
+                mensaje = (
+                    f"Este cliente tiene {facturas_vencidas} factura"
+                    f"{'s' if facturas_vencidas != 1 else ''} vencida"
+                    f"{'s' if facturas_vencidas != 1 else ''} con saldo pendiente. "
+                    "Un supervisor debe autorizar la venta a crédito."
+                )
+                dialogo = AutorizacionDialog(
+                    self.session,
+                    recurso="facturas_vencidas",
+                    accion="crear",
+                    mensaje=mensaje,
+                    titulo="Autorización por facturas vencidas requerida",
+                    motivo_label="Motivo de la autorización",
+                    motivo_max_length=255,
+                    parent=self,
+                )
+                if dialogo.exec() != QDialog.DialogCode.Accepted or dialogo.usuario_autorizador is None:
+                    return
+                self._id_autorizador_facturas_vencidas = dialogo.usuario_autorizador.id_usuario
+                self._motivo_facturas_vencidas = dialogo.motivo
+
         self._id_autorizador_vuelto = None
         self._referencia_vuelto = None
         if es_contado:
@@ -2507,6 +2538,8 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
             ),
             "motivo_dias_credito": self._motivo_dias_credito,
             "id_autorizador_dias_credito": self._id_autorizador_dias_credito,
+            "motivo_facturas_vencidas": self._motivo_facturas_vencidas,
+            "id_autorizador_facturas_vencidas": self._id_autorizador_facturas_vencidas,
             "metodo_vuelto": metodo_vuelto,
             "id_caja_vuelto": (origen_vuelto[1] if origen_vuelto and metodo_vuelto == "efectivo" else None),
             "id_cuenta_bancaria_vuelto": (origen_vuelto[1] if origen_vuelto and metodo_vuelto != "efectivo" else None),
