@@ -82,15 +82,17 @@ def engine_pre_0102(tmp_path_factory):
     # El codigo actual (VentaService.emitir_factura, usado por _crear_cxc de
     # tests/services/test_pagos.py) exige piezas creadas por migraciones POSTERIORES
     # a la 0102 bajo prueba: dbo.correlativos (0104), la columna fecha_pago_origen
-    # que el ORM inserta en notas_credito_clientes (0105) y la tabla
-    # devoluciones_nota_credito (0106). Se aplican aparte para que los escenarios
-    # puedan emitir facturas; no interfieren con la 0102.
+    # que el ORM inserta en notas_credito_clientes (0105), la tabla
+    # devoluciones_nota_credito (0106) y las columnas de autorizacion por
+    # facturas vencidas que el ORM inserta en factura_venta (0116). Se aplican
+    # aparte para que los escenarios puedan emitir facturas; no interfieren con la 0102.
     with engine.connect() as connection:
         for nombre in (
             "0104_correlativo_de_facturas.sql",
             "0105_fecha_pago_origen_en_notas_credito.sql",
             "0106_devoluciones_nota_credito.sql",
             "0107_correlativos_de_documentos.sql",
+            "0116_facturas_vencidas_autorizacion.sql",
         ):
             _ejecutar_batches(connection, (MIGRATIONS_DIR / nombre).read_text(encoding="utf-8"))
         # Solo la columna es_bcv de la 0115 (el ORM la inserta); el resto de esa migracion necesita todo lo anterior.

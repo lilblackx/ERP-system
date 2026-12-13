@@ -51,7 +51,7 @@ from tests.factories import (
 # --- aging_cuentas_por_cobrar ------------------------------------------------------
 
 
-def _factura_a_credito(session, admin, cliente, total, fecha_vencimiento, porcentaje_bcv=None):
+def _factura_a_credito(session, admin, cliente, total, fecha_vencimiento, porcentaje_bcv=None, **extra):
     vendedor = crear_vendedor(session)
     producto = crear_producto(session, cantidad_unidad=1000)
     crear_precio_producto(session, producto, total)
@@ -70,6 +70,7 @@ def _factura_a_credito(session, admin, cliente, total, fecha_vencimiento, porcen
         ],
         fecha_vencimiento=fecha_vencimiento,
         porcentaje_bcv=porcentaje_bcv,
+        **extra,
     )
 
 
@@ -222,7 +223,16 @@ def test_aging_clasifica_por_bucket_segun_dias_vencidos(db_session):
 
     _factura_a_credito(db_session, admin, cliente, "80.00", hoy + timedelta(days=5))  # vigente
     _factura_a_credito(db_session, admin, cliente, "50.00", hoy - timedelta(days=10))  # 1-30
-    _factura_a_credito(db_session, admin, cliente, "30.00", hoy - timedelta(days=45))  # 31-60
+    # El cliente ya tiene una vencida: la segunda a credito exige autorizacion de supervisor.
+    _factura_a_credito(
+        db_session,
+        admin,
+        cliente,
+        "30.00",
+        hoy - timedelta(days=45),  # 31-60
+        motivo_facturas_vencidas="Cliente con mora",
+        id_autorizador_facturas_vencidas=admin.id_usuario,
+    )
 
     resultado = ReporteService.aging_cuentas_por_cobrar(db_session, id_usuario=admin.id_usuario, fecha_corte=hoy)
 
@@ -274,7 +284,15 @@ def test_aging_orden_por_saldo_pendiente(db_session):
     cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
     vencimiento = date.today() - timedelta(days=5)
     _factura_a_credito(db_session, admin, cliente, "90.00", vencimiento)
-    _factura_a_credito(db_session, admin, cliente, "10.00", vencimiento)
+    _factura_a_credito(
+        db_session,
+        admin,
+        cliente,
+        "10.00",
+        vencimiento,
+        motivo_facturas_vencidas="Cliente con mora",
+        id_autorizador_facturas_vencidas=admin.id_usuario,
+    )
 
     resultado = ReporteService.aging_cuentas_por_cobrar(
         db_session, id_usuario=admin.id_usuario, orden="saldo_pendiente"
@@ -2915,7 +2933,15 @@ def test_clientes_morosos_agrupa_por_cliente_y_excluye_vigentes(db_session):
     hoy = date.today()
 
     _factura_a_credito(db_session, admin, moroso, "60.00", hoy - timedelta(days=10))
-    _factura_a_credito(db_session, admin, moroso, "40.00", hoy - timedelta(days=40))
+    _factura_a_credito(
+        db_session,
+        admin,
+        moroso,
+        "40.00",
+        hoy - timedelta(days=40),
+        motivo_facturas_vencidas="Cliente con mora",
+        id_autorizador_facturas_vencidas=admin.id_usuario,
+    )
     _factura_a_credito(db_session, admin, al_dia, "99.00", hoy + timedelta(days=10))
 
     resultado = ReporteService.clientes_morosos(db_session, id_usuario=admin.id_usuario, fecha_corte=hoy)
@@ -3985,7 +4011,7 @@ from app.db.models import ControlDeTasa, CuentaPorCobrarBCV, FacturaVenta, PagoC
 from app.services.pagos_bcv import PagoBCVService  # noqa: E402
 
 
-def _factura_bcv_a_credito(session, admin, cliente, total, fecha_vencimiento):
+def _factura_bcv_a_credito(session, admin, cliente, total, fecha_vencimiento, **extra):
     vendedor = crear_vendedor(session)
     producto = crear_producto(session, cantidad_unidad=1000)
     crear_precio_producto(session, producto, total)
@@ -3998,6 +4024,7 @@ def _factura_bcv_a_credito(session, admin, cliente, total, fecha_vencimiento):
         items=[{"id_producto": producto.id_producto, "cantidad": 1, "precio_unitario": str(total)}],
         fecha_vencimiento=fecha_vencimiento,
         porcentaje_bcv=Decimal("10"),
+        **extra,
     )
 
 
@@ -4151,7 +4178,15 @@ def test_clientes_morosos_incluye_la_deuda_bcv_vencida(db_session):
     cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
     hoy = date.today()
     factura = _factura_bcv_a_credito(db_session, admin, cliente, "100.00", hoy - timedelta(days=12))
-    _factura_a_credito(db_session, admin, cliente, "40.00", hoy - timedelta(days=3))
+    _factura_a_credito(
+        db_session,
+        admin,
+        cliente,
+        "40.00",
+        hoy - timedelta(days=3),
+        motivo_facturas_vencidas="Cliente con mora",
+        id_autorizador_facturas_vencidas=admin.id_usuario,
+    )
     saldo_bcv = _cuenta_bcv(db_session, factura).saldo_pendiente
 
     resultado = ReporteService.clientes_morosos(db_session, admin.id_usuario, fecha_corte=hoy)
