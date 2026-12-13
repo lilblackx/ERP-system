@@ -1910,9 +1910,7 @@ def test_bajo_minimo_minimo_global_en_cajas_para_todos_los_productos(db_session)
         cantidad_minima=Decimal("0.00"),
     )  # 20 >= 12 -> no alerta
 
-    resultado = ReporteService.productos_bajo_minimo(
-        db_session, id_usuario=admin.id_usuario, minimo_cajas=Decimal("1")
-    )
+    resultado = ReporteService.productos_bajo_minimo(db_session, id_usuario=admin.id_usuario, minimo_cajas=Decimal("1"))
 
     assert [f["cod_producto"] for f in resultado["filas"]] == ["CAJA12", "AGOTADO"]
     por_codigo = {f["cod_producto"]: f for f in resultado["filas"]}
