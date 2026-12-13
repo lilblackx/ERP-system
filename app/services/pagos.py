@@ -6,7 +6,9 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, contains_eager, joinedload
 
 from app.db.models import (
+    BancoMovimiento,
     Caja,
+    CajaMovimiento,
     Cliente,
     Compra,
     CuentaBancaria,
@@ -664,6 +666,7 @@ class PagoService:
         # Iniciar transacción
         try:
             facturas_actualizadas = []
+            pagos_creados = []
             monto_restante = monto_a_aplicar
             # Misma fecha para todos los pagos del abono: es lo que permite al estado de
             # cuenta reconocer que las filas son UN solo abono y no varios pagos sueltos.
@@ -715,6 +718,7 @@ class PagoService:
                 )
                 session.add(pago)
                 session.flush()  # Flush para obtener el ID del pago
+                pagos_creados.append(pago)
 
                 # Actualizar saldo de la cuenta por cobrar
                 cuenta.saldo_pendiente -= monto_aplicar
@@ -752,6 +756,14 @@ class PagoService:
 
                 # Actualizar monto restante
                 monto_restante -= monto_aplicar
+
+            # La caja y el banco registran UN solo ingreso por el abono: el trigger crea
+            # un movimiento por cada pagos_cobros (uno por cuenta amortizada) y aqui se
+            # fusionan -- el dinero entro una sola vez, no por factura.
+            if id_caja is not None:
+                PagoService._consolidar_movimientos_caja_abono(session, pagos_creados)
+            if id_cuenta_bancaria is not None:
+                PagoService._consolidar_movimientos_banco_abono(session, pagos_creados)
 
             # Sobreabono: el excedente queda como nota de credito (saldo a favor del cliente)
             # Y entra a la caja/cuenta, porque el dinero si se recibio completo. Antes solo se
@@ -1036,3 +1048,48 @@ class PagoService:
                 cliente_data["dias_transcurridos"] = 0
 
         return resultado
+
+    @staticmethod
+    def _consolidar_movimientos_caja_abono(session: Session, pagos: list[PagoCobro]) -> None:
+        """Un abono general genera un pagos_cobros por cada cuenta amortizada y el trigger
+        trg_pagos_cobros_io crea un caja_movimientos por cada uno. La caja debe mostrar UN
+        solo ingreso por el dinero recibido: se conserva el primer movimiento con la suma
+        de todos y se eliminan los demas (mismo cliente, fecha, referencia y descripcion,
+        asi que el texto queda identico)."""
+        if len(pagos) < 2:
+            return
+        movimientos = (
+            session.query(CajaMovimiento)
+            .filter(CajaMovimiento.id_pago_cobro.in_([p.id_pago_cobro for p in pagos]))
+            .order_by(CajaMovimiento.id_movimiento)
+            .all()
+        )
+        if len(movimientos) < 2:
+            return
+        primero = movimientos[0]
+        primero.monto_movimiento = sum((m.monto_movimiento or Decimal("0")) for m in movimientos)
+        for movimiento in movimientos[1:]:
+            session.delete(movimiento)
+        session.flush()
+
+    @staticmethod
+    def _consolidar_movimientos_banco_abono(session: Session, pagos: list[PagoCobro]) -> None:
+        """Igual que _consolidar_movimientos_caja_abono pero para banco_movimientos:
+        un solo 'abono' por el monto total del abono, no uno por cuenta amortizada."""
+        if len(pagos) < 2:
+            return
+        movimientos = (
+            session.query(BancoMovimiento)
+            .filter(BancoMovimiento.id_pago_cobro.in_([p.id_pago_cobro for p in pagos]))
+            .order_by(BancoMovimiento.id_movimiento)
+            .all()
+        )
+        if len(movimientos) < 2:
+            return
+        primero = movimientos[0]
+        primero.monto_movimiento = sum((m.monto_movimiento or Decimal("0")) for m in movimientos)
+        if any(m.monto_bolivares is not None for m in movimientos):
+            primero.monto_bolivares = sum((m.monto_bolivares or Decimal("0")) for m in movimientos)
+        for movimiento in movimientos[1:]:
+            session.delete(movimiento)
+        session.flush()

@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import qtawesome as qta
 from PySide6.QtCore import QAbstractListModel, QDate, QModelIndex, Qt, QTimer
-from PySide6.QtGui import QFontMetrics, QShowEvent
+from PySide6.QtGui import QColor, QFontMetrics, QShowEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -328,7 +328,7 @@ COLS_VALORIZACION = [
     "Costo Unit.",
     "Valor Total",
 ]
-COLS_BAJO_MINIMO = ["Código", "Producto", "Categoría", "Cantidad", "Mínimo", "Déficit"]
+COLS_BAJO_MINIMO = ["Código", "Producto", "Categoría", "Cantidad", "Mínimo", "Déficit", "Estado"]
 COLS_SIN_MOVIMIENTO = [
     "Código",
     "Producto",
@@ -792,8 +792,10 @@ def _tarea_valorizacion_inventario(session, id_usuario, id_categoria):
     return ReporteService.valorizacion_inventario(session, id_usuario=id_usuario, id_categoria=id_categoria)
 
 
-def _tarea_bajo_minimo(session, id_usuario, id_categoria):
-    return ReporteService.productos_bajo_minimo(session, id_usuario=id_usuario, id_categoria=id_categoria)
+def _tarea_bajo_minimo(session, id_usuario, id_categoria, minimo_cajas=None):
+    return ReporteService.productos_bajo_minimo(
+        session, id_usuario=id_usuario, id_categoria=id_categoria, minimo_cajas=minimo_cajas
+    )
 
 
 def _tarea_sin_movimiento(session, id_usuario, fecha_desde, fecha_hasta, id_categoria):
@@ -2105,8 +2107,20 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
         lbl_categoria.setStyleSheet(LABEL_QSS)
         self.categoria_combo_bajo_minimo = _crear_combo(ancho=200)
 
+        lbl_minimo = QLabel("Mínimo (cajas/bultos):")
+        lbl_minimo.setStyleSheet(LABEL_QSS)
+        # Vacio = usar el minimo configurado en cada producto; con valor = un minimo
+        # global en cajas/bultos para todos (se convierte a unidades con la caja del producto).
+        self.minimo_cajas_input = NumericLineEdit(NumericFieldType.QUANTITY, min_value=Decimal(0), allow_empty=True)
+        self.minimo_cajas_input.setFixedHeight(32)
+        self.minimo_cajas_input.setFixedWidth(90)
+        self.minimo_cajas_input.setPlaceholderText("Por producto")
+
         h.addWidget(lbl_categoria)
         h.addWidget(self.categoria_combo_bajo_minimo)
+        h.addSpacing(12)
+        h.addWidget(lbl_minimo)
+        h.addWidget(self.minimo_cajas_input)
         return w
 
     def _make_filtros_sin_movimiento(self) -> QWidget:
@@ -3181,6 +3195,7 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
                 {
                     "id_usuario": self.usuario.id_usuario,
                     "id_categoria": self.categoria_combo_bajo_minimo.currentData(),
+                    "minimo_cajas": self.minimo_cajas_input.get_value(),
                 },
             )
         elif modo == REPORTE_SIN_MOVIMIENTO:
@@ -4527,6 +4542,7 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
                 3: Qt.AlignmentFlag.AlignRight,
                 4: Qt.AlignmentFlag.AlignRight,
                 5: Qt.AlignmentFlag.AlignRight,
+                6: Qt.AlignmentFlag.AlignLeft,
             },
         )
         filas = resultado["filas"]
@@ -4538,6 +4554,9 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
             self.tabla.setItem(row, 3, self._item_num(f"{float(f['cantidad_unidad']):,.2f}"))
             self.tabla.setItem(row, 4, self._item_num(f"{float(f['cantidad_minima']):,.2f}"))
             self.tabla.setItem(row, 5, self._item_num(f"{float(f['deficit']):,.2f}"))
+            item_estado = QTableWidgetItem(f["estado"])
+            item_estado.setForeground(QColor(COLOR_DANGER if f["estado"] == "Agotado" else COLOR_WARNING))
+            self.tabla.setItem(row, 6, item_estado)
 
         total = resultado["total_productos"]
         self.lbl_total.setText(f"{total} producto{'s' if total != 1 else ''} bajo mínimo")
@@ -5579,6 +5598,7 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
                     float(f["cantidad_unidad"]),
                     float(f["cantidad_minima"]),
                     float(f["deficit"]),
+                    f["estado"],
                 ]
                 for f in self._ultimo_resultado["filas"]
             ]
@@ -6171,11 +6191,15 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
             return "Valorización de Inventario", filtros, [1.0, 2.0, 1.3, 1.0, 1.0, 1.2]
 
         if self._ultimo_modo == REPORTE_BAJO_MINIMO:
+            minimo_cajas = self.minimo_cajas_input.get_value()
             filtros = {
                 "Categoría": self._texto_filtro(self.categoria_combo_bajo_minimo),
+                "Mínimo (cajas/bultos)": (
+                    f"{float(minimo_cajas):,.2f}" if minimo_cajas is not None else "Por producto"
+                ),
                 "Total": f"{resultado['total_productos']} productos",
             }
-            return "Stock Bajo Mínimo", filtros, [1.0, 2.0, 1.3, 1.0, 1.0, 1.0]
+            return "Stock Bajo Mínimo", filtros, [1.0, 2.0, 1.3, 1.0, 1.0, 1.0, 1.0]
 
         if self._ultimo_modo == REPORTE_SIN_MOVIMIENTO:
             filtros = {

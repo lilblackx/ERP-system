@@ -1884,6 +1884,44 @@ def test_bajo_minimo_detecta_deficit_y_ordena_desc(db_session):
     assert resultado["filas"][0]["deficit"] == Decimal("19.00")
 
 
+def test_bajo_minimo_minimo_global_en_cajas_para_todos_los_productos(db_session):
+    """minimo_cajas reemplaza el cantidad_minima de cada producto: el umbral es
+    N*cantidad_caja (unidades por caja) y, sin caja configurada, N unidades."""
+    admin = crear_usuario_admin(db_session)
+    crear_producto(
+        db_session,
+        cod_producto="CAJA12",
+        cantidad_unidad=Decimal("10.00"),
+        cantidad_caja=Decimal("12.00"),
+        cantidad_minima=Decimal("50.00"),
+    )  # su propio minimo (50) ya no manda: 1 caja = 12 und, stock 10 -> alerta
+    crear_producto(
+        db_session,
+        cod_producto="AGOTADO",
+        cantidad_unidad=Decimal("0.00"),
+        cantidad_caja=Decimal("0.00"),
+        cantidad_minima=Decimal("0.00"),
+    )  # sin caja: 1 bulto = 1 unidad, stock 0 -> agotado
+    crear_producto(
+        db_session,
+        cod_producto="HOLGADO",
+        cantidad_unidad=Decimal("20.00"),
+        cantidad_caja=Decimal("12.00"),
+        cantidad_minima=Decimal("0.00"),
+    )  # 20 >= 12 -> no alerta
+
+    resultado = ReporteService.productos_bajo_minimo(
+        db_session, id_usuario=admin.id_usuario, minimo_cajas=Decimal("1")
+    )
+
+    assert [f["cod_producto"] for f in resultado["filas"]] == ["CAJA12", "AGOTADO"]
+    por_codigo = {f["cod_producto"]: f for f in resultado["filas"]}
+    assert por_codigo["CAJA12"]["cantidad_minima"] == Decimal("12.00")
+    assert por_codigo["CAJA12"]["deficit"] == Decimal("2.00")
+    assert por_codigo["CAJA12"]["estado"] == "Por agotarse"
+    assert por_codigo["AGOTADO"]["estado"] == "Agotado"
+
+
 # --- productos_sin_movimiento ----------------------------------------------------------
 
 

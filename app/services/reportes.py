@@ -2071,34 +2071,64 @@ class ReporteService:
         }
 
     @staticmethod
-    def productos_bajo_minimo(session: Session, id_usuario: int | None, id_categoria: int | None = None) -> dict:
+    def productos_bajo_minimo(
+        session: Session,
+        id_usuario: int | None,
+        id_categoria: int | None = None,
+        minimo_cajas=None,
+    ) -> dict:
         """cantidad_minima=0 significa 'sin minimo configurado para este producto' (default
         de migrations/0037), no 'minimo es cero unidades' -- esos productos se excluyen.
+
+        `minimo_cajas` (opcional): minimo GLOBAL en cajas/bultos aplicado a TODOS los
+        productos, que reemplaza al cantidad_minima de cada uno. Se convierte a unidades
+        con cantidad_caja (unidades por caja del producto); un producto sin caja
+        configurada (cantidad_caja=0) toma el numero tal cual, en unidades.
         """
         require_permiso(session, id_usuario, "reportes", "ver")
         exigir_sin_alcance(session, id_usuario)  # del negocio entero: no es para un vendedor
+        minimo_cajas = to_decimal(minimo_cajas) if minimo_cajas is not None else None
+        if minimo_cajas is not None and minimo_cajas <= 0:
+            minimo_cajas = None
+
         query = (
             session.query(Inventario)
             .options(joinedload(Inventario.categoria))
             .filter(Inventario.estado_producto == "ACTIVO")
-            .filter(Inventario.cantidad_minima > 0)
-            .filter(Inventario.cantidad_unidad < Inventario.cantidad_minima)
         )
+        if minimo_cajas is None:
+            query = query.filter(Inventario.cantidad_minima > 0).filter(
+                Inventario.cantidad_unidad < Inventario.cantidad_minima
+            )
+        else:
+            umbral = case(
+                (Inventario.cantidad_caja > 0, minimo_cajas * Inventario.cantidad_caja),
+                else_=minimo_cajas,
+            )
+            query = query.filter(Inventario.cantidad_unidad < umbral)
         if id_categoria is not None:
             query = query.filter(Inventario.id_categoria == id_categoria)
         productos = query.all()
 
-        filas = [
-            {
-                "cod_producto": producto.cod_producto,
-                "nombre_producto": producto.nombre_producto,
-                "categoria": producto.categoria.nombre if producto.categoria else None,
-                "cantidad_unidad": producto.cantidad_unidad,
-                "cantidad_minima": producto.cantidad_minima,
-                "deficit": producto.cantidad_minima - producto.cantidad_unidad,
-            }
-            for producto in productos
-        ]
+        filas = []
+        for producto in productos:
+            if minimo_cajas is None:
+                minimo_unidades = producto.cantidad_minima
+            elif producto.cantidad_caja and producto.cantidad_caja > 0:
+                minimo_unidades = minimo_cajas * producto.cantidad_caja
+            else:
+                minimo_unidades = minimo_cajas
+            filas.append(
+                {
+                    "cod_producto": producto.cod_producto,
+                    "nombre_producto": producto.nombre_producto,
+                    "categoria": producto.categoria.nombre if producto.categoria else None,
+                    "cantidad_unidad": producto.cantidad_unidad,
+                    "cantidad_minima": minimo_unidades,
+                    "deficit": minimo_unidades - producto.cantidad_unidad,
+                    "estado": "Agotado" if producto.cantidad_unidad <= 0 else "Por agotarse",
+                }
+            )
         filas.sort(key=lambda f: f["deficit"], reverse=True)
         return {"filas": filas, "total_productos": len(filas)}
 
