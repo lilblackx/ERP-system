@@ -8,6 +8,7 @@ from app.db.models import (
     Auditoria,
     BancoMovimiento,
     Caja,
+    CategoriaCliente,
     ComisionFactura,
     Compra,
     CuentaPorCobrar,
@@ -4920,3 +4921,181 @@ def test_aging_cxc_con_corte_pasado_suma_la_transferencia_conciliada_despues(db_
 
     assert actual["total_general"] == Decimal("50.00")
     assert pasado["total_general"] == Decimal("80.00")
+
+
+# --- ventas_bajo_precio_base --------------------------------------------------------
+
+
+def _factura_bajo_precio_base(session, admin, cliente, vendedor, items):
+    """Una factura con lineas a precio de lista y por debajo: la venta bajo lista exige
+    motivo + autorizador 'descuentos'/'crear' (igual que en test_ventas.py)."""
+    return VentaService.emitir_factura(
+        session,
+        id_cliente=cliente.id_cliente,
+        id_usuario=admin.id_usuario,
+        id_vendedor=vendedor.id_vendedor,
+        condicion_pago="contado",
+        pagos=pago_contado(session),
+        items=items,
+        motivo_descuento="Cliente frecuente",
+        id_autorizador_descuento=admin.id_usuario,
+    )
+
+
+def test_ventas_bajo_precio_base_lista_solo_lineas_bajo_el_precio_de_lista(db_session):
+    admin = crear_usuario_admin(db_session)
+    vendedor = crear_vendedor(db_session)
+    cliente = crear_cliente(db_session)
+
+    prod_bajo = crear_producto(db_session, cantidad_unidad=100)
+    crear_precio_producto(db_session, prod_bajo, "10.00")
+    prod_lista = crear_producto(db_session, cantidad_unidad=100)
+    crear_precio_producto(db_session, prod_lista, "5.00")
+    prod_unidad = crear_producto(db_session, cantidad_unidad=100, cantidad_caja=Decimal("10"))
+    crear_precio_producto(db_session, prod_unidad, "100.00")  # precio de lista del bulto
+
+    _factura_bajo_precio_base(
+        db_session,
+        admin,
+        cliente,
+        vendedor,
+        [
+            {"id_producto": prod_bajo.id_producto, "cantidad": 2, "precio_unitario": "8.00"},
+            {"id_producto": prod_lista.id_producto, "cantidad": 1, "precio_unitario": "5.00"},
+            {
+                "id_producto": prod_unidad.id_producto,
+                "cantidad": 3,
+                "precio_unitario": "9.00",
+                "tipo_venta": "unidad",
+            },
+        ],
+    )
+
+    hoy = date.today()
+    reporte = ReporteService.ventas_bajo_precio_base(
+        db_session, admin.id_usuario, hoy - timedelta(days=1), hoy + timedelta(days=1)
+    )
+
+    assert len(reporte["filas"]) == 2
+    por_producto = {f["cod_producto"]: f for f in reporte["filas"]}
+
+    fila_bulto = por_producto[prod_bajo.cod_producto]
+    assert fila_bulto["usuario"] == admin.nombre_usuario
+    assert fila_bulto["cliente"] == cliente.nombre_razon_social
+    assert fila_bulto["cantidad"] == Decimal("2")
+    assert fila_bulto["precio_base"] == Decimal("10.00")
+    assert fila_bulto["precio_venta"] == Decimal("8.00")
+    assert fila_bulto["diferencia"] == Decimal("2.00")
+    assert fila_bulto["total"] == Decimal("4.00")
+
+    # Venta por unidad: el precio base es el del bulto / unidades de la caja (100/10 = 10.00).
+    fila_unidad = por_producto[prod_unidad.cod_producto]
+    assert fila_unidad["precio_base"] == Decimal("10.00")
+    assert fila_unidad["precio_venta"] == Decimal("9.00")
+    assert fila_unidad["diferencia"] == Decimal("1.00")
+    assert fila_unidad["total"] == Decimal("3.00")
+
+    assert reporte["total_general"] == Decimal("7.00")
+
+
+def test_ventas_bajo_precio_base_filtra_por_producto_y_periodo(db_session):
+    admin = crear_usuario_admin(db_session)
+    vendedor = crear_vendedor(db_session)
+    cliente = crear_cliente(db_session)
+
+    prod_a = crear_producto(db_session, cantidad_unidad=100)
+    crear_precio_producto(db_session, prod_a, "10.00")
+    prod_b = crear_producto(db_session, cantidad_unidad=100)
+    crear_precio_producto(db_session, prod_b, "20.00")
+
+    _factura_bajo_precio_base(
+        db_session,
+        admin,
+        cliente,
+        vendedor,
+        [
+            {"id_producto": prod_a.id_producto, "cantidad": 1, "precio_unitario": "8.00"},
+            {"id_producto": prod_b.id_producto, "cantidad": 1, "precio_unitario": "15.00"},
+        ],
+    )
+
+    hoy = date.today()
+    solo_a = ReporteService.ventas_bajo_precio_base(
+        db_session, admin.id_usuario, hoy - timedelta(days=1), hoy, id_producto=prod_a.id_producto
+    )
+    assert [f["cod_producto"] for f in solo_a["filas"]] == [prod_a.cod_producto]
+
+    fuera_de_rango = ReporteService.ventas_bajo_precio_base(
+        db_session, admin.id_usuario, hoy - timedelta(days=30), hoy - timedelta(days=2)
+    )
+    assert fuera_de_rango["filas"] == []
+
+
+# --- sell_out -----------------------------------------------------------------------
+
+
+def test_sell_out_acumula_cajas_y_unidades_por_cliente_vendedor_y_tipo(db_session):
+    admin = crear_usuario_admin(db_session)
+    vendedor = crear_vendedor(db_session, nombre_vendedor="Vendedor Uno")
+    otro_vendedor = crear_vendedor(db_session, nombre_vendedor="Vendedor Dos")
+    categoria = CategoriaCliente(nombre="Minorista")
+    db_session.add(categoria)
+    db_session.commit()
+    db_session.refresh(categoria)
+    cliente = crear_cliente(
+        db_session,
+        direccion="Av. Principal",
+        id_categoria_cliente=categoria.id_categoria_cliente,
+    )
+    producto = crear_producto(db_session, cantidad_unidad=1000, cantidad_caja=Decimal("10"))
+    crear_precio_producto(db_session, producto, "50.00")  # base por unidad: 50/10 = 5.00
+
+    for vendedor_venta, items in (
+        (
+            vendedor,
+            [{"id_producto": producto.id_producto, "cantidad": 2, "precio_unitario": "50.00", "tipo_venta": "bulto"}],
+        ),
+        (
+            vendedor,
+            [{"id_producto": producto.id_producto, "cantidad": 5, "precio_unitario": "5.00", "tipo_venta": "unidad"}],
+        ),
+        (
+            otro_vendedor,
+            [{"id_producto": producto.id_producto, "cantidad": 1, "precio_unitario": "50.00", "tipo_venta": "bulto"}],
+        ),
+    ):
+        VentaService.emitir_factura(
+            db_session,
+            id_cliente=cliente.id_cliente,
+            id_usuario=admin.id_usuario,
+            id_vendedor=vendedor_venta.id_vendedor,
+            condicion_pago="contado",
+            pagos=pago_contado(db_session),
+            items=items,
+        )
+
+    reporte = ReporteService.sell_out(db_session, admin.id_usuario)
+
+    # Una fila por cliente+vendedor+tipo: el mismo cliente con dos vendedores sale dos veces.
+    assert len(reporte["filas"]) == 2
+    por_vendedor = {f["vendedor"]: f for f in reporte["filas"]}
+
+    fila = por_vendedor[vendedor.nombre_vendedor]
+    assert fila["cliente"] == cliente.nombre_razon_social
+    assert fila["rif_ci"] == cliente.identificacion_cliente
+    assert fila["direccion"] == "Av. Principal"
+    assert fila["tipo_cliente"] == "Minorista"
+    assert fila["cantidad_cajas"] == Decimal("2")
+    assert fila["cantidad_unidades"] == Decimal("5")
+
+    assert por_vendedor[otro_vendedor.nombre_vendedor]["cantidad_cajas"] == Decimal("1")
+    assert por_vendedor[otro_vendedor.nombre_vendedor]["cantidad_unidades"] == Decimal("0")
+    assert reporte["total_cajas"] == Decimal("3")
+    assert reporte["total_unidades"] == Decimal("5")
+
+    solo_otro = ReporteService.sell_out(db_session, admin.id_usuario, id_vendedor=otro_vendedor.id_vendedor)
+    assert len(solo_otro["filas"]) == 1
+    assert solo_otro["filas"][0]["vendedor"] == otro_vendedor.nombre_vendedor
+
+    sin_coincidencia = ReporteService.sell_out(db_session, admin.id_usuario, id_producto=999999)
+    assert sin_coincidencia["filas"] == []

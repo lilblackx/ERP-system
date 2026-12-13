@@ -99,12 +99,22 @@ ESTADOS_FILTRO = [
 LIMITE_CATALOGO = 80
 
 
-def _tarea_exportar_excel(session, ruta: str, encabezados: list[str], filas: list[list], config_empresa) -> str:
+def _tarea_exportar_excel(
+    session, ruta: str, encabezados: list[str], filas: list[list], config_empresa, total_row=None, total_label=None
+) -> str:
     """Corre en un QThread (ver QueryWorker) para no bloquear la ventana mientras
     openpyxl genera el archivo -- `session` no se usa (config_empresa ya se resolvio
     de forma sincrona antes de lanzar el worker), pero es parte del contrato de
     QueryWorker.run()."""
-    exportar_excel(ruta, encabezados, filas, titulo="Comisiones", config_empresa=config_empresa)
+    exportar_excel(
+        ruta,
+        encabezados,
+        filas,
+        titulo="Comisiones",
+        config_empresa=config_empresa,
+        total_row=total_row,
+        total_label=total_label,
+    )
     return ruta
 
 
@@ -116,6 +126,8 @@ def _tarea_exportar_pdf(
     filtros: dict,
     col_widths: list,
     config_empresa,
+    total_row=None,
+    total_label=None,
 ) -> str:
     exportar_pdf(
         ruta,
@@ -125,6 +137,8 @@ def _tarea_exportar_pdf(
         filtros=filtros,
         col_widths=col_widths,
         config_empresa=config_empresa,
+        total_row=total_row,
+        total_label=total_label,
     )
     return ruta
 
@@ -954,7 +968,7 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             self.btn_pagar.setEnabled(True)
             session.close()
 
-    def _datos_para_exportar(self) -> tuple[list[str], list[list]]:
+    def _datos_para_exportar(self) -> tuple[list[str], list[list], list]:
         encabezados = [
             "Factura",
             "Cliente",
@@ -978,7 +992,19 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             ]
             for grupo in self.grupos_filtrados
         ]
-        return encabezados, filas
+        # Fila de totales al final: suma de Monto Base, Monto Venta y Comisión sobre
+        # exactamente las filas exportadas (las filtradas en pantalla).
+        total_row = [
+            "",
+            "",
+            "",
+            "",
+            float(sum((g["monto_base"] for g in self.grupos_filtrados), Decimal("0.00"))),
+            float(sum((g["monto_venta"] for g in self.grupos_filtrados), Decimal("0.00"))),
+            float(sum((g["monto_comision"] for g in self.grupos_filtrados), Decimal("0.00"))),
+            "",
+        ]
+        return encabezados, filas, total_row
 
     def _filtros_para_exportar(self) -> dict:
         filtros = {
@@ -1016,7 +1042,7 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
         finally:
             session.close()
 
-        encabezados, filas = self._datos_para_exportar()
+        encabezados, filas, total_row = self._datos_para_exportar()
         ocupar_boton(self.btn_exportar)
         self._worker_export = QueryWorker(
             self.session_factory,
@@ -1025,6 +1051,8 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             encabezados=encabezados,
             filas=filas,
             config_empresa=config_empresa,
+            total_row=total_row,
+            total_label="TOTAL",
         )
         self._worker_export.resultado.connect(self._on_exportar_ok)
         self._worker_export.error.connect(self._on_exportar_error)
@@ -1047,7 +1075,7 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
         finally:
             session.close()
 
-        encabezados, filas = self._datos_para_exportar()
+        encabezados, filas, total_row = self._datos_para_exportar()
         ocupar_boton(self.btn_exportar)
         self._worker_export = QueryWorker(
             self.session_factory,
@@ -1058,6 +1086,8 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             filtros=self._filtros_para_exportar(),
             col_widths=[1.4, 2.0, 1.0, 0.6, 1.0, 1.0, 1.0, 1.0],
             config_empresa=config_empresa,
+            total_row=total_row,
+            total_label="TOTAL",
         )
         self._worker_export.resultado.connect(self._on_exportar_ok)
         self._worker_export.error.connect(self._on_exportar_error)

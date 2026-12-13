@@ -29,7 +29,7 @@ import json
 import logging
 from collections.abc import Iterable
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import Date, case, cast, exists, func, literal, literal_column, or_, select
 from sqlalchemy.orm import Session, joinedload
@@ -41,6 +41,7 @@ from app.db.models import (
     Caja,
     CajaMovimiento,
     Categoria,  # noqa: F401 - usado en joinedload(Inventario.categoria)
+    CategoriaCliente,
     Cliente,
     ComisionFactura,
     Compra,
@@ -66,8 +67,10 @@ from app.db.models import (
     PagoCobro,
     PagoCobroBCV,
     PagoProveedor,
+    ProductoPrecio,
     Proveedor,
     Ruta,
+    Usuario,
     Vendedor,
 )
 from app.services.alcance_vendedor import exigir_sin_alcance, vendedor_efectivo
@@ -1039,6 +1042,174 @@ class ReporteService:
             "total_general": total_general,
             "bultos_general": sum((f["bultos"] for f in filas), Decimal("0.00")),
             "unidades_general": sum((f["unidades"] for f in filas), Decimal("0.00")),
+        }
+
+    @staticmethod
+    def ventas_bajo_precio_base(
+        session: Session,
+        id_usuario: int | None,
+        fecha_desde: date,
+        fecha_hasta: date,
+        id_producto: int | None = None,
+    ) -> dict:
+        """Lineas de factura vendidas por debajo del precio de lista (precio base):
+        una fila por cada detalle donde precio_unitario < precio de lista. El precio base
+        de una venta por unidad es el de lista del bulto dividido entre las unidades de
+        la caja -- el mismo calculo que usa la validacion de precio bajo lista al
+        facturar (ventas.py) y ComisionService. Productos sin precio de lista no aparecen
+        (el join con producto_precios los excluye, igual que en ventas)."""
+        require_permiso(session, id_usuario, "reportes", "ver")
+        exigir_sin_alcance(session, id_usuario)  # auditoria de precios: no es para un vendedor
+        if fecha_desde > fecha_hasta:
+            raise ValueError("fecha_desde no puede ser posterior a fecha_hasta")
+        desde_dt = datetime.combine(fecha_desde, time.min)
+        hasta_dt = datetime.combine(fecha_hasta, time.max)
+
+        query = (
+            session.query(
+                FacturaVenta.numero_factura,
+                FacturaVenta.fecha_emision,
+                Usuario.nombre_usuario,
+                Cliente.nombre_razon_social,
+                Inventario.nombre_producto,
+                Inventario.cod_producto,
+                FacturaDetalle.cantidad_producto,
+                FacturaDetalle.precio_unitario,
+                FacturaDetalle.tipo_venta,
+                ProductoPrecio.precio_1,
+                Inventario.cantidad_caja,
+            )
+            .select_from(FacturaDetalle)
+            .join(FacturaVenta, FacturaVenta.id_factura == FacturaDetalle.id_factura)
+            .outerjoin(Usuario, Usuario.id_usuario == FacturaVenta.id_usuario_factura)
+            .join(Cliente, Cliente.id_cliente == FacturaVenta.id_cliente_factura)
+            .join(Inventario, Inventario.id_producto == FacturaDetalle.id_producto_factura)
+            .join(ProductoPrecio, ProductoPrecio.id_producto == FacturaDetalle.id_producto_factura)
+            .filter(FacturaVenta.estado_factura != "ANULADA")
+            .filter(FacturaVenta.fecha_emision >= desde_dt)
+            .filter(FacturaVenta.fecha_emision <= hasta_dt)
+            .order_by(FacturaVenta.fecha_emision.desc(), Cliente.nombre_razon_social, Inventario.nombre_producto)
+        )
+        if id_producto:
+            query = query.filter(FacturaDetalle.id_producto_factura == id_producto)
+
+        centavo = Decimal("0.01")
+        filas = []
+        for (
+            numero_factura,
+            fecha_emision,
+            usuario,
+            cliente,
+            producto,
+            codigo,
+            cantidad,
+            precio_linea,
+            tipo_venta,
+            precio_lista,
+            cantidad_caja,
+        ) in query.all():
+            precio_base = to_decimal(precio_lista)
+            unidades_caja = to_decimal(cantidad_caja or 0)
+            if tipo_venta == "unidad" and unidades_caja > 1:
+                precio_base = (precio_base / unidades_caja).quantize(centavo, rounding=ROUND_HALF_UP)
+            precio_venta = to_decimal(precio_linea).quantize(centavo, rounding=ROUND_HALF_UP)
+            if precio_venta >= precio_base:
+                continue
+            diferencia = (precio_base - precio_venta).quantize(centavo, rounding=ROUND_HALF_UP)
+            cantidad_dec = to_decimal(cantidad)
+            filas.append(
+                {
+                    "numero_factura": numero_factura,
+                    "fecha_emision": fecha_emision,
+                    "usuario": usuario,
+                    "cliente": cliente,
+                    "producto": producto,
+                    "cod_producto": codigo,
+                    "cantidad": cantidad_dec,
+                    "precio_base": precio_base,
+                    "precio_venta": precio_venta,
+                    "diferencia": diferencia,
+                    "total": diferencia * cantidad_dec,
+                }
+            )
+
+        return {
+            "fecha_desde": fecha_desde,
+            "fecha_hasta": fecha_hasta,
+            "id_producto": id_producto,
+            "filas": filas,
+            "total_general": sum((f["total"] for f in filas), Decimal("0.00")),
+        }
+
+    @staticmethod
+    def sell_out(
+        session: Session,
+        id_usuario: int | None,
+        id_producto: int | None = None,
+        id_vendedor: int | None = None,
+    ) -> dict:
+        """Sell Out: cuanto se le vendio a cada cliente (acumulado historico de las
+        facturas no anuladas), en cajas y unidades por separado. Una fila por cliente +
+        vendedor + tipo de cliente (un cliente puede aparecer con varios vendedores si
+        le vendieron distintos). `id_producto`/`id_vendedor` en None = todos."""
+        require_permiso(session, id_usuario, "reportes", "ver")
+        exigir_sin_alcance(session, id_usuario)  # del negocio entero: no es para un vendedor
+
+        # Bultos y unidades van en columnas separadas (medidas distintas); lineas sin
+        # tipo_venta = unidades (mismo criterio que margen_utilidad_productos).
+        es_bulto = FacturaDetalle.tipo_venta == "bulto"
+        query = (
+            session.query(
+                Cliente.nombre_razon_social,
+                Cliente.identificacion_cliente,
+                Cliente.direccion,
+                Vendedor.nombre_vendedor,
+                CategoriaCliente.nombre,
+                func.sum(case((es_bulto, FacturaDetalle.cantidad_producto), else_=0)),
+                func.sum(case((es_bulto, 0), else_=FacturaDetalle.cantidad_producto)),
+            )
+            .select_from(FacturaDetalle)
+            .join(FacturaVenta, FacturaVenta.id_factura == FacturaDetalle.id_factura)
+            .join(Cliente, Cliente.id_cliente == FacturaVenta.id_cliente_factura)
+            .join(Vendedor, Vendedor.id_vendedor == FacturaVenta.id_vendedor)
+            .outerjoin(CategoriaCliente, CategoriaCliente.id_categoria_cliente == Cliente.id_categoria_cliente)
+            .filter(FacturaVenta.estado_factura != "ANULADA")
+        )
+        if id_producto:
+            query = query.filter(FacturaDetalle.id_producto_factura == id_producto)
+        if id_vendedor:
+            query = query.filter(FacturaVenta.id_vendedor == id_vendedor)
+
+        agrupado = query.group_by(
+            Cliente.id_cliente,
+            Cliente.nombre_razon_social,
+            Cliente.identificacion_cliente,
+            Cliente.direccion,
+            Vendedor.id_vendedor,
+            Vendedor.nombre_vendedor,
+            CategoriaCliente.id_categoria_cliente,
+            CategoriaCliente.nombre,
+        ).order_by(Cliente.nombre_razon_social, Vendedor.nombre_vendedor)
+
+        filas = [
+            {
+                "cliente": nombre,
+                "rif_ci": identificacion,
+                "direccion": direccion,
+                "vendedor": vendedor,
+                "tipo_cliente": tipo,
+                "cantidad_cajas": to_decimal(cajas),
+                "cantidad_unidades": to_decimal(unidades),
+            }
+            for nombre, identificacion, direccion, vendedor, tipo, cajas, unidades in agrupado.all()
+        ]
+
+        return {
+            "id_producto": id_producto,
+            "id_vendedor": id_vendedor,
+            "filas": filas,
+            "total_cajas": sum((f["cantidad_cajas"] for f in filas), Decimal("0.00")),
+            "total_unidades": sum((f["cantidad_unidades"] for f in filas), Decimal("0.00")),
         }
 
     @staticmethod

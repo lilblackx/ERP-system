@@ -100,6 +100,7 @@ REPORTE_FACTURAS_ANULADAS = "facturas_anuladas"
 REPORTE_NC_EMITIDAS = "nc_emitidas"
 REPORTE_CONTADO_CREDITO = "contado_credito"
 REPORTE_MARGEN_UTILIDAD = "margen_utilidad"
+REPORTE_VENTAS_BAJO_PRECIO_BASE = "ventas_bajo_precio_base"
 REPORTE_COMPRAS_PERIODO = "compras_periodo"
 REPORTE_COMPRAS_PROVEEDOR = "compras_proveedor"
 REPORTE_COMPRAS_PRODUCTO = "compras_producto"
@@ -130,6 +131,7 @@ REPORTE_SALDO_CONSOLIDADO = "saldo_consolidado"
 REPORTE_COMISIONES_VENDEDOR = "comisiones_vendedor"
 REPORTE_COMISIONES_PAGADAS_PENDIENTES = "comisiones_pagadas_pendientes"
 REPORTE_PRODUCTOS_PROXIMOS_VENCER = "productos_proximos_vencer"
+REPORTE_SELL_OUT = "sell_out"
 
 COLS_AGING_CXC = [
     "Factura",
@@ -276,6 +278,27 @@ COLS_MARGEN_UTILIDAD = [
     "Costo",
     "Margen $",
     "Margen %",
+]
+COLS_VENTAS_BAJO_PRECIO_BASE = [
+    "Factura",
+    "Fecha",
+    "Usuario",
+    "Cliente",
+    "Producto",
+    "Cantidad",
+    "Precio Base",
+    "Precio Venta",
+    "Diferencia",
+    "Total",
+]
+COLS_SELL_OUT = [
+    "Cliente",
+    "RIF/CI",
+    "Dirección",
+    "Vendedor",
+    "Tipo",
+    "Cantidad (Cajas)",
+    "Cantidad (Unidades)",
 ]
 COLS_COMPRAS_PERIODO = ["Fecha", "Compras", "Total"]
 COLS_COMPRAS_PROVEEDOR = ["Proveedor", "Compras", "Total"]
@@ -712,6 +735,16 @@ def _tarea_margen_utilidad(session, id_usuario, fecha_desde, fecha_hasta):
     )
 
 
+def _tarea_ventas_bajo_precio_base(session, id_usuario, fecha_desde, fecha_hasta, id_producto):
+    return ReporteService.ventas_bajo_precio_base(
+        session,
+        id_usuario=id_usuario,
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
+        id_producto=id_producto,
+    )
+
+
 def _tarea_compras_periodo(session, id_usuario, fecha_desde, fecha_hasta, agrupacion):
     return ReporteService.compras_por_periodo(
         session,
@@ -988,6 +1021,15 @@ def _tarea_productos_proximos_vencer(session, id_usuario, dias_horizonte, id_cat
     )
 
 
+def _tarea_sell_out(session, id_usuario, id_producto, id_vendedor):
+    return ReporteService.sell_out(
+        session,
+        id_usuario=id_usuario,
+        id_producto=id_producto,
+        id_vendedor=id_vendedor,
+    )
+
+
 def _tarea_catalogos_filtros(session, id_usuario: int | None = None) -> dict:
     """Corre en un hilo aparte: los catalogos de los combos de filtros, como tuplas simples (id, texto) y sin
     entidades ORM. Antes se cargaban 8 listas completas en el hilo de la ventana al abrir el modulo. Para un usuario
@@ -1126,11 +1168,12 @@ _GRUPOS_CATALOGO: tuple[tuple[str, str | None, tuple[str, ...]], ...] = (
             "vendedor_combo_pv",
             "vendedor_combo_mor",
             "vendedor_combo_cbp",
+            "vendedor_combo_so",
         ),
     ),
     ("cajeros", "Todos los cajeros", ("usuario_combo_cierre",)),
     ("productos", None, ("producto_combo_kardex", "producto_combo_hp")),
-    ("productos", "Todos los productos", ("producto_combo_vpc",)),
+    ("productos", "Todos los productos", ("producto_combo_vpc", "producto_combo_vbp", "producto_combo_so")),
     (
         "categorias",
         "Todas las categorías",
@@ -1274,6 +1317,7 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
         self.tipo_combo.addItem("Notas de Crédito Emitidas", REPORTE_NC_EMITIDAS)
         self.tipo_combo.addItem("Ventas Contado vs. Crédito", REPORTE_CONTADO_CREDITO)
         self.tipo_combo.addItem("Margen de Utilidad por Producto", REPORTE_MARGEN_UTILIDAD)
+        self.tipo_combo.addItem("Venta Productos Por Debajo del Precio Base", REPORTE_VENTAS_BAJO_PRECIO_BASE)
         self.tipo_combo.addItem("Compras por Período", REPORTE_COMPRAS_PERIODO)
         self.tipo_combo.addItem("Compras por Proveedor", REPORTE_COMPRAS_PROVEEDOR)
         self.tipo_combo.addItem("Compras por Producto", REPORTE_COMPRAS_PRODUCTO)
@@ -1304,6 +1348,7 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
         self.tipo_combo.addItem("Comisiones por Vendedor/Período", REPORTE_COMISIONES_VENDEDOR)
         self.tipo_combo.addItem("Comisiones Pagadas vs. Pendientes", REPORTE_COMISIONES_PAGADAS_PENDIENTES)
         self.tipo_combo.addItem("Productos Próximos a Vencer", REPORTE_PRODUCTOS_PROXIMOS_VENCER)
+        self.tipo_combo.addItem("Sell Out", REPORTE_SELL_OUT)
         if getattr(self.usuario, "id_vendedor_usuario", None) is not None:
             for indice in reversed(range(self.tipo_combo.count())):
                 if self.tipo_combo.itemData(indice) not in REPORTES_DE_VENDEDOR:
@@ -1344,6 +1389,7 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
             REPORTE_NC_EMITIDAS: self._make_filtros_nc_emitidas,
             REPORTE_CONTADO_CREDITO: self._make_filtros_contado_credito,
             REPORTE_MARGEN_UTILIDAD: self._make_filtros_margen_utilidad,
+            REPORTE_VENTAS_BAJO_PRECIO_BASE: self._make_filtros_ventas_bajo_precio_base,
             REPORTE_COMPRAS_PERIODO: self._make_filtros_compras_periodo,
             REPORTE_COMPRAS_PROVEEDOR: self._make_filtros_compras_proveedor,
             REPORTE_COMPRAS_PRODUCTO: self._make_filtros_compras_producto,
@@ -1374,6 +1420,7 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
             REPORTE_COMISIONES_VENDEDOR: self._make_filtros_comisiones_vendedor,
             REPORTE_COMISIONES_PAGADAS_PENDIENTES: self._make_filtros_comisiones_pagadas_pendientes,
             REPORTE_PRODUCTOS_PROXIMOS_VENCER: self._make_filtros_productos_proximos_vencer,
+            REPORTE_SELL_OUT: self._make_filtros_sell_out,
         }
         # Las paginas de filtros se construyen al elegir su reporte, no todas al abrir el panel: las 45 juntas
         # costaban 1,3-2,7 s de ventana congelada la primera vez que se entraba a Reportes.
@@ -1866,6 +1913,35 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
         h.addWidget(self.fecha_desde_mu_input)
         h.addWidget(lbl_hasta)
         h.addWidget(self.fecha_hasta_mu_input)
+        return w
+
+    def _make_filtros_ventas_bajo_precio_base(self) -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(8)
+
+        lbl_desde = QLabel("Desde:")
+        lbl_desde.setStyleSheet(LABEL_QSS)
+        self.fecha_desde_vbp_input = _crear_fecha_edit(dias_atras=30)
+
+        lbl_hasta = QLabel("Hasta:")
+        lbl_hasta.setStyleSheet(LABEL_QSS)
+        self.fecha_hasta_vbp_input = _crear_fecha_edit()
+
+        lbl_producto = QLabel("Producto:")
+        lbl_producto.setStyleSheet(LABEL_QSS)
+        self.producto_combo_vbp = _crear_combo()
+        self.producto_combo_vbp.setFixedWidth(250)
+        self.producto_combo_vbp.addItem("Todos los productos", None)
+
+        h.addWidget(lbl_desde)
+        h.addWidget(self.fecha_desde_vbp_input)
+        h.addWidget(lbl_hasta)
+        h.addWidget(self.fecha_hasta_vbp_input)
+        h.addWidget(lbl_producto)
+        h.addWidget(self.producto_combo_vbp)
         return w
 
     def _make_filtros_compras_periodo(self) -> QWidget:
@@ -2607,6 +2683,31 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
         h.addWidget(self.categoria_combo_ppv)
         return w
 
+    def _make_filtros_sell_out(self) -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(8)
+
+        lbl_producto = QLabel("Producto:")
+        lbl_producto.setStyleSheet(LABEL_QSS)
+        self.producto_combo_so = _crear_combo()
+        self.producto_combo_so.setFixedWidth(250)
+        self.producto_combo_so.addItem("Todos los productos", None)
+
+        lbl_vendedor = QLabel("Vendedor:")
+        lbl_vendedor.setStyleSheet(LABEL_QSS)
+        self.vendedor_combo_so = _crear_combo()
+        self.vendedor_combo_so.setFixedWidth(200)
+        self.vendedor_combo_so.addItem("Todos los vendedores", None)
+
+        h.addWidget(lbl_producto)
+        h.addWidget(self.producto_combo_so)
+        h.addWidget(lbl_vendedor)
+        h.addWidget(self.vendedor_combo_so)
+        return w
+
     def _make_resumen(self) -> QWidget:
         w = QWidget()
         w.setStyleSheet("background: transparent;")
@@ -3022,6 +3123,24 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
                 id_usuario=self.usuario.id_usuario,
                 fecha_desde=fecha_desde,
                 fecha_hasta=fecha_hasta,
+            )
+        elif modo == REPORTE_VENTAS_BAJO_PRECIO_BASE:
+            fecha_desde = self.fecha_desde_vbp_input.date().toPython()
+            fecha_hasta = self.fecha_hasta_vbp_input.date().toPython()
+            if fecha_desde > fecha_hasta:
+                MessageBox.warning(
+                    self,
+                    "Rango inválido",
+                    "La fecha 'Desde' no puede ser posterior a 'Hasta'.",
+                )
+                return
+            self._worker = QueryWorker(
+                self.session_factory,
+                _tarea_ventas_bajo_precio_base,
+                id_usuario=self.usuario.id_usuario,
+                fecha_desde=fecha_desde,
+                fecha_hasta=fecha_hasta,
+                id_producto=self.producto_combo_vbp.currentData(),
             )
         elif modo == REPORTE_COMPRAS_PERIODO:
             fecha_desde = self.fecha_desde_cp_input.date().toPython()
@@ -3476,6 +3595,14 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
                     "id_categoria": self.categoria_combo_ppv.currentData(),
                 },
             )
+        elif modo == REPORTE_SELL_OUT:
+            self._worker = QueryWorker(
+                self.session_factory,
+                _tarea_sell_out,
+                id_usuario=self.usuario.id_usuario,
+                id_producto=self.producto_combo_so.currentData(),
+                id_vendedor=self.vendedor_combo_so.currentData(),
+            )
         else:
             fecha_desde = self.fecha_desde_cpp_com_input.date().toPython()
             fecha_hasta = self.fecha_hasta_cpp_com_input.date().toPython()
@@ -3544,6 +3671,8 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
             self._mostrar_contado_credito(resultado)
         elif self._ultimo_modo == REPORTE_MARGEN_UTILIDAD:
             self._mostrar_margen_utilidad(resultado)
+        elif self._ultimo_modo == REPORTE_VENTAS_BAJO_PRECIO_BASE:
+            self._mostrar_ventas_bajo_precio_base(resultado)
         elif self._ultimo_modo == REPORTE_COMPRAS_PERIODO:
             self._mostrar_compras_periodo(resultado)
         elif self._ultimo_modo == REPORTE_COMPRAS_PROVEEDOR:
@@ -3602,6 +3731,8 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
             self._mostrar_comisiones_vendedor(resultado)
         elif self._ultimo_modo == REPORTE_PRODUCTOS_PROXIMOS_VENCER:
             self._mostrar_productos_proximos_vencer(resultado)
+        elif self._ultimo_modo == REPORTE_SELL_OUT:
+            self._mostrar_sell_out(resultado)
         else:
             self._mostrar_comisiones_pagadas_pendientes(resultado)
         if self._filas_ocultas:
@@ -4196,6 +4327,54 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
                 f"Margen: ${float(resultado['total_margen']):,.2f}",
                 "#FFFFFF",
                 COLOR_SUCCESS,
+            )
+        )
+        self.resumen_layout.addStretch()
+
+    # ── Resultados: ventas por debajo del precio base ─────────────────────────
+
+    def _mostrar_ventas_bajo_precio_base(self, resultado: dict) -> None:
+        self._reset_tabla(
+            COLS_VENTAS_BAJO_PRECIO_BASE,
+            {
+                0: Qt.AlignmentFlag.AlignLeft,
+                1: Qt.AlignmentFlag.AlignLeft,
+                2: Qt.AlignmentFlag.AlignLeft,
+                3: Qt.AlignmentFlag.AlignLeft,
+                4: Qt.AlignmentFlag.AlignLeft,
+                5: Qt.AlignmentFlag.AlignRight,
+                6: Qt.AlignmentFlag.AlignRight,
+                7: Qt.AlignmentFlag.AlignRight,
+                8: Qt.AlignmentFlag.AlignRight,
+                9: Qt.AlignmentFlag.AlignRight,
+            },
+        )
+        filas = resultado["filas"]
+        self.tabla.setRowCount(self._filas_visibles(len(filas)))
+        for row, f in enumerate(filas[: self.tabla.rowCount()]):
+            self.tabla.setItem(row, 0, QTableWidgetItem(f["numero_factura"] or "N/A"))
+            self.tabla.setItem(
+                row,
+                1,
+                QTableWidgetItem(f["fecha_emision"].strftime("%d/%m/%Y") if f["fecha_emision"] else "N/A"),
+            )
+            self.tabla.setItem(row, 2, QTableWidgetItem(f["usuario"] or "N/A"))
+            self.tabla.setItem(row, 3, QTableWidgetItem(f["cliente"] or "N/A"))
+            self.tabla.setItem(row, 4, QTableWidgetItem(f["producto"] or "N/A"))
+            self.tabla.setItem(row, 5, self._item_num(f"{float(f['cantidad']):,.2f}"))
+            self.tabla.setItem(row, 6, self._item_num(f"${float(f['precio_base']):,.2f}"))
+            self.tabla.setItem(row, 7, self._item_num(f"${float(f['precio_venta']):,.2f}"))
+            self.tabla.setItem(row, 8, self._item_num(f"${float(f['diferencia']):,.2f}"))
+            self.tabla.setItem(row, 9, self._item_num(f"${float(f['total']):,.2f}"))
+
+        self.lbl_total.setText(f"{len(filas)} línea{'s' if len(filas) != 1 else ''}")
+        self._limpiar_resumen()
+        self.resumen_layout.addWidget(self._chip(f"Líneas: {len(filas)}"))
+        self.resumen_layout.addWidget(
+            self._chip(
+                f"Total diferencia: ${float(resultado['total_general']):,.2f}",
+                "#FFFFFF",
+                COLOR_DANGER,
             )
         )
         self.resumen_layout.addStretch()
@@ -5263,6 +5442,39 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
         self.resumen_layout.addWidget(self._chip(f"Fecha actual: {resultado['fecha_actual']}", COLOR_TEXT_MUTED))
         self.resumen_layout.addStretch()
 
+    # ── Resultados: Sell Out ──────────────────────────────────────────────────
+
+    def _mostrar_sell_out(self, resultado: dict) -> None:
+        self._reset_tabla(
+            COLS_SELL_OUT,
+            {
+                0: Qt.AlignmentFlag.AlignLeft,
+                1: Qt.AlignmentFlag.AlignLeft,
+                2: Qt.AlignmentFlag.AlignLeft,
+                3: Qt.AlignmentFlag.AlignLeft,
+                4: Qt.AlignmentFlag.AlignLeft,
+                5: Qt.AlignmentFlag.AlignRight,
+                6: Qt.AlignmentFlag.AlignRight,
+            },
+        )
+        filas = resultado["filas"]
+        self.tabla.setRowCount(self._filas_visibles(len(filas)))
+        for row, f in enumerate(filas[: self.tabla.rowCount()]):
+            self.tabla.setItem(row, 0, QTableWidgetItem(f["cliente"] or "N/A"))
+            self.tabla.setItem(row, 1, QTableWidgetItem(f["rif_ci"] or "N/A"))
+            self.tabla.setItem(row, 2, QTableWidgetItem(f["direccion"] or "N/A"))
+            self.tabla.setItem(row, 3, QTableWidgetItem(f["vendedor"] or "N/A"))
+            self.tabla.setItem(row, 4, QTableWidgetItem(f["tipo_cliente"] or "N/A"))
+            self.tabla.setItem(row, 5, self._item_num(f"{float(f['cantidad_cajas']):,.2f}"))
+            self.tabla.setItem(row, 6, self._item_num(f"{float(f['cantidad_unidades']):,.2f}"))
+
+        self.lbl_total.setText(f"{len(filas)} cliente{'s' if len(filas) != 1 else ''}")
+        self._limpiar_resumen()
+        self.resumen_layout.addWidget(self._chip(f"Clientes: {len(filas)}"))
+        self.resumen_layout.addWidget(self._chip(f"Cajas: {float(resultado['total_cajas']):,.2f}", COLOR_INFO))
+        self.resumen_layout.addWidget(self._chip(f"Unidades: {float(resultado['total_unidades']):,.2f}", COLOR_INFO))
+        self.resumen_layout.addStretch()
+
     # ── Chips de resumen ─────────────────────────────────────────────────────
 
     def _chip(self, texto: str, color: str = COLOR_TEXT_MUTED, fondo: str = COLOR_TABLE_HEADER) -> QLabel:
@@ -5472,6 +5684,24 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
                 for f in self._ultimo_resultado["filas"]
             ]
             return "margen_utilidad", COLS_MARGEN_UTILIDAD, filas
+
+        if self._ultimo_modo == REPORTE_VENTAS_BAJO_PRECIO_BASE:
+            filas = [
+                [
+                    f["numero_factura"],
+                    f["fecha_emision"].strftime("%d/%m/%Y") if f["fecha_emision"] else "",
+                    f["usuario"],
+                    f["cliente"],
+                    f["producto"],
+                    float(f["cantidad"]),
+                    float(f["precio_base"]),
+                    float(f["precio_venta"]),
+                    float(f["diferencia"]),
+                    float(f["total"]),
+                ]
+                for f in self._ultimo_resultado["filas"]
+            ]
+            return "ventas_bajo_precio_base", COLS_VENTAS_BAJO_PRECIO_BASE, filas
 
         if self._ultimo_modo == REPORTE_COMPRAS_PERIODO:
             filas = [[f["fecha"], f["cantidad_compras"], float(f["total"])] for f in self._ultimo_resultado["filas"]]
@@ -5850,6 +6080,21 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
             ]
             return "productos_proximos_vencer", COLS_PRODUCTOS_PROXIMOS_VENCER, filas
 
+        if self._ultimo_modo == REPORTE_SELL_OUT:
+            filas = [
+                [
+                    f["cliente"],
+                    f["rif_ci"],
+                    f["direccion"],
+                    f["vendedor"],
+                    f["tipo_cliente"],
+                    float(f["cantidad_cajas"]),
+                    float(f["cantidad_unidades"]),
+                ]
+                for f in self._ultimo_resultado["filas"]
+            ]
+            return "sell_out", COLS_SELL_OUT, filas
+
         filas = [
             [
                 f["vendedor"],
@@ -6074,6 +6319,20 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
                 "Margen de Utilidad por Producto",
                 filtros,
                 [1.8, 0.9, 0.9, 1.0, 1.0, 1.0, 1.0],
+            )
+
+        if self._ultimo_modo == REPORTE_VENTAS_BAJO_PRECIO_BASE:
+            filtros = {
+                "Desde": resultado["fecha_desde"].strftime("%d/%m/%Y"),
+                "Hasta": resultado["fecha_hasta"].strftime("%d/%m/%Y"),
+                "Producto": self._texto_filtro(self.producto_combo_vbp),
+                "Líneas": f"{len(resultado['filas'])}",
+                "Total diferencia": f"${float(resultado['total_general']):,.2f}",
+            }
+            return (
+                "Venta Productos Por Debajo del Precio Base",
+                filtros,
+                [0.9, 0.9, 1.0, 1.6, 1.8, 0.8, 1.0, 1.0, 1.0, 1.0],
             )
 
         if self._ultimo_modo == REPORTE_COMPRAS_PERIODO:
@@ -6380,6 +6639,16 @@ class ReportesPanel(ExportacionCompletaMixin, QWidget):
                 filtros,
                 [1.0, 2.0, 1.3, 1.0, 1.2, 1.0],
             )
+
+        if self._ultimo_modo == REPORTE_SELL_OUT:
+            filtros = {
+                "Producto": self._texto_filtro(self.producto_combo_so),
+                "Vendedor": self._texto_filtro(self.vendedor_combo_so),
+                "Clientes": f"{len(resultado['filas'])}",
+                "Cajas": f"{float(resultado['total_cajas']):,.2f}",
+                "Unidades": f"{float(resultado['total_unidades']):,.2f}",
+            }
+            return "Sell Out", filtros, [2.0, 1.0, 2.0, 1.5, 1.0, 1.0, 1.0]
 
         filtros = {
             "Desde": (resultado["fecha_desde"].strftime("%d/%m/%Y") if resultado["fecha_desde"] else "N/A"),

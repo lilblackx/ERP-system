@@ -184,6 +184,15 @@ class AutorizacionDialog(QDialog):
         root.addWidget(lbl_clave)
         root.addWidget(self.clave_input)
 
+        # Enter en cualquier campo = pulsar "Autorizar": valida y solo cierra si las
+        # credenciales sirven (_autorizar hace accept() al final; con datos invalidos
+        # muestra el aviso y la ventana queda abierta). Sin autoDefault en los botones,
+        # Enter no lo intercepta Qt como "boton por defecto" (que podia disparar
+        # Cancelar y cerrar el dialogo sin validar nada).
+        self.motivo_input.returnPressed.connect(self._autorizar)
+        self.usuario_input.returnPressed.connect(self._autorizar)
+        self.clave_input.returnPressed.connect(self._autorizar)
+
         root.addStretch()
 
         footer = QHBoxLayout()
@@ -191,11 +200,13 @@ class AutorizacionDialog(QDialog):
         btn_cancelar = QPushButton("Cancelar")
         btn_cancelar.setObjectName("BtnSecondary")
         btn_cancelar.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_cancelar.setAutoDefault(False)
         btn_cancelar.clicked.connect(self.reject)
         btn_autorizar = QPushButton("Autorizar")
         btn_autorizar.setIcon(qta.icon("fa5s.check", color="#FFFFFF"))
         btn_autorizar.setObjectName("BtnPrimary")
         btn_autorizar.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_autorizar.setAutoDefault(False)
         btn_autorizar.clicked.connect(self._autorizar)
         footer.addWidget(btn_cancelar)
         footer.addWidget(btn_autorizar)

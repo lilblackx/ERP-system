@@ -2140,7 +2140,7 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
             self.tabla_items.setItem(fila, 1, item_cant)
             item_precio = QTableWidgetItem(f"${item['precio_unitario']:,.2f}")
             item_precio.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            precio_lista = item.get("precio_lista")
+            precio_lista = self._precio_lista_del_item(item)
             if precio_lista is not None and item["precio_unitario"] < precio_lista:
                 item_precio.setForeground(Qt.GlobalColor.red)
                 item_precio.setToolTip(f"Precio de lista: ${precio_lista:,.2f} -- requiere autorizacion")
@@ -2187,9 +2187,26 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
 
     # ── Validación / datos ────────────────────────────────────────────────
 
+    def _precio_lista_del_item(self, item: dict) -> float | None:
+        """Precio de lista del item en la misma unidad en que se vende: por unidad es el
+        precio del bulto dividido entre las unidades de la caja -- el mismo calculo que
+        hace el servicio al validar precio bajo lista (ventas.py) y el que usa la UI al
+        elegir "Unidad". `item["precio_lista"]` guarda siempre el precio de lista del
+        bulto (lo necesita _precio_de_lista_vigente al restaurar un pedido)."""
+        precio_lista = item.get("precio_lista")
+        if precio_lista is None:
+            return None
+        if item.get("tipo_venta") == "unidad":
+            producto = next((p for p in self._productos if p.id_producto == item["id_producto"]), None)
+            unidades = float(producto.cantidad_caja or 0) if producto is not None else 0.0
+            if unidades > 1:
+                precio_lista = precio_lista / unidades
+        return precio_lista
+
     def _requiere_autorizacion_descuento(self) -> bool:
         hay_precio_bajo_lista = any(
-            it.get("precio_lista") is not None and it["precio_unitario"] < it["precio_lista"] for it in self.items
+            self._precio_lista_del_item(it) is not None and it["precio_unitario"] < self._precio_lista_del_item(it)
+            for it in self.items
         )
         return hay_precio_bajo_lista or (self.descuento_input.get_value() or 0) > 0
 

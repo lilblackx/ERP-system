@@ -490,6 +490,9 @@ class FacturaDetalleDialog(MixinPermisos, QDialog):
 
         for fila, detalle in enumerate(self.detalles):
             nombre = detalle.producto.nombre_producto if detalle.producto else "Producto eliminado"
+            # Item facturado por unidad (no por bulto): misma marca "(und)" que en el PDF.
+            if detalle.tipo_venta == "unidad":
+                nombre += " (und)"
             cantidad = float(detalle.cantidad_producto)
             precio = float(detalle.precio_unitario)
             subtotal = cantidad * precio
