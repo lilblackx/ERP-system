@@ -89,7 +89,8 @@ def engine_pre_0100(tmp_path_factory):
     # bajo prueba (emitir_factura -> dbo.correlativos de la 0104; los INSERT del ORM
     # a notas_credito_clientes llevan fecha_pago_origen de la 0105 y la devolucion de
     # NC escribe devoluciones_nota_credito de la 0106; el INSERT del ORM a
-    # factura_venta lleva las columnas de autorizacion por vencidas de la 0116).
+    # factura_venta lleva las columnas de autorizacion por vencidas de la 0116 y el
+    # snapshot detalle_anulado de la 0118).
     # Se aplican aparte para que los escenarios puedan ejercitar el codigo real; no
     # interfieren con la 0100.
     with engine.connect() as connection:
@@ -99,6 +100,7 @@ def engine_pre_0100(tmp_path_factory):
             "0106_devoluciones_nota_credito.sql",
             "0107_correlativos_de_documentos.sql",
             "0116_facturas_vencidas_autorizacion.sql",
+            "0118_detalle_anulado_en_facturas.sql",
         ):
             _ejecutar_batches(connection, (MIGRATIONS_DIR / nombre).read_text(encoding="utf-8"))
         # Solo la columna es_bcv de la 0115 (el ORM la inserta); el resto de esa migracion necesita todo lo anterior.
