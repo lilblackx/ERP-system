@@ -180,6 +180,10 @@ class FacturaDetalleDialog(MixinPermisos, QDialog):
         root.setSpacing(12)
 
         root.addWidget(self._make_header())
+        if self.factura.estado_factura == "ANULADA":
+            aviso = QLabel("Factura anulada — el detalle se muestra solo con fines informativos.")
+            aviso.setStyleSheet(f"color: {COLOR_DANGER}; font-size: 12px; font-weight: bold;")
+            root.addWidget(aviso)
         root.addWidget(self._make_ficha())
         card_pagos_vuelto = self._make_card_pagos_vuelto()
         if card_pagos_vuelto is not None:

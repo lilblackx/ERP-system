@@ -1,7 +1,9 @@
+import json
 import logging
 import uuid
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from types import SimpleNamespace
 
 from sqlalchemy import func, or_, select, union
 from sqlalchemy.orm import Session, joinedload
@@ -203,6 +205,28 @@ def _convertir_a_usd(monto_moneda_origen: Decimal, moneda: str, tasa: ControlDeT
 
 # Tope de ids que se pasan a un IN (SQL Server rechaza consultas con mas de ~2100 parametros).
 _TOPE_IDS_BUSQUEDA = 1000
+
+
+def _detalles_desde_snapshot(json_texto: str) -> list:
+    """Reconstruye las lineas de una factura anulada desde el snapshot JSON que guarda
+    anular_factura() en factura_venta.detalle_anulado. Los objetos devueltos exponen los
+    mismos atributos que FacturaDetalle/Inventario leen el dialogo de detalle y el PDF
+    (.producto.nombre_producto/.cod_producto, .tipo_venta, .cantidad_producto,
+    .precio_unitario, .observaciones_item) -- son de solo lectura, nunca se persisten."""
+    lineas = json.loads(json_texto)
+    return [
+        SimpleNamespace(
+            producto=SimpleNamespace(
+                cod_producto=linea.get("cod_producto"),
+                nombre_producto=linea.get("nombre_producto") or "Producto eliminado",
+            ),
+            tipo_venta=linea.get("tipo_venta"),
+            cantidad_producto=Decimal(str(linea["cantidad_producto"])),
+            precio_unitario=Decimal(str(linea["precio_unitario"])),
+            observaciones_item=linea.get("observaciones_item"),
+        )
+        for linea in lineas
+    ]
 
 
 class VentaService:
@@ -1247,6 +1271,30 @@ class VentaService:
             cxc_bcv.estado = "anulada"
             cxc_bcv.saldo_pendiente = Decimal("0.00")
 
+        # Snapshot del detalle ANTES de borrarlo: el DELETE dispara los triggers que
+        # reponen el stock y recalculan el total, y la factura anulada queda sin lineas.
+        # obtener_factura() las reconstruye desde factura.detalle_anulado para que el
+        # detalle se pueda consultar igual, solo informativo (ver migrations/0118).
+        detalles_borrados = (
+            session.query(FacturaDetalle)
+            .options(joinedload(FacturaDetalle.producto))
+            .filter(FacturaDetalle.id_factura == id_factura)
+            .all()
+        )
+        factura.detalle_anulado = json.dumps(
+            [
+                {
+                    "cod_producto": d.producto.cod_producto if d.producto else None,
+                    "nombre_producto": d.producto.nombre_producto if d.producto else "Producto eliminado",
+                    "tipo_venta": d.tipo_venta,
+                    "cantidad_producto": str(d.cantidad_producto),
+                    "precio_unitario": str(d.precio_unitario),
+                    "observaciones_item": d.observaciones_item,
+                }
+                for d in detalles_borrados
+            ],
+            ensure_ascii=False,
+        )
         session.query(FacturaDetalle).filter(FacturaDetalle.id_factura == id_factura).delete(synchronize_session=False)
         if cxc is not None:
             if monto_pagado > 0 or tiene_historia:
@@ -1551,6 +1599,10 @@ class VentaService:
             .filter(FacturaDetalle.id_factura == id_factura)
             .all()
         )
+        if not detalles and factura.estado_factura == "ANULADA" and factura.detalle_anulado:
+            # La anulacion borro las lineas (repone stock); se muestran las del snapshot
+            # JSON como informativas -- mismos atributos que lee el detalle/PDF.
+            detalles = _detalles_desde_snapshot(factura.detalle_anulado)
 
         # Nota de credito que esta factura genero al anularse (si la hubo) -- a lo sumo
         # una por factura (anular_factura crea una sola, ver NotaCreditoService). Se

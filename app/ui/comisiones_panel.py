@@ -70,6 +70,7 @@ from app.ui.styles import (
     COLOR_WHITE,
     FONT_FAMILY,
     ICON_CHEVRON_DOWN_URL,
+    SEARCH_QSS,
     TABLE_QSS,
     EstadoBadge,
     alinear_encabezados,
@@ -684,6 +685,19 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             h.addWidget(lbl_vendedor)
             h.addWidget(self.vendedor_combo)
 
+        # Busqueda por cliente sobre las filas ya cargadas (ver _poblar_tabla):
+        # matchea nombre_razon_social, sin distinguir mayusculas.
+        self.buscar_input = QLineEdit()
+        self.buscar_input.setPlaceholderText("Buscar por cliente…")
+        self.buscar_input.addAction(
+            qta.icon("fa5s.search", color=COLOR_TEXT_LIGHT),
+            QLineEdit.ActionPosition.LeadingPosition,
+        )
+        self.buscar_input.setObjectName("SearchInput")
+        self.buscar_input.setStyleSheet(SEARCH_QSS)
+        self.buscar_input.setFixedWidth(240)
+        self.buscar_input.textChanged.connect(self._busqueda_dinamica)
+
         self.estado_combo = QComboBox()
         for etiqueta, valor in ESTADOS_FILTRO:
             self.estado_combo.addItem(etiqueta, valor)
@@ -696,6 +710,8 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
         self.chk_sin_porcentaje_bcv = QCheckBox("Solo en $")
         self.chk_sin_porcentaje_bcv.setStyleSheet(f"color: {COLOR_TEXT_DARK}; font-weight: 600;")
         self.chk_sin_porcentaje_bcv.stateChanged.connect(self._aplicar_filtro_estado)
+
+        h.addWidget(self.buscar_input)
 
         self.btn_filtrar = BotonFiltros([("Estado", self.estado_combo)])
 
@@ -838,6 +854,15 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
         if self.id_vendedor_actual is not None:
             self._recargar_comisiones()
 
+    # ── Busqueda por cliente (300 ms debounce, mismo patron que el resto de paneles) ──
+
+    def _busqueda_dinamica(self) -> None:
+        if not hasattr(self, "_timer_busqueda"):
+            self._timer_busqueda = QTimer()
+            self._timer_busqueda.setSingleShot(True)
+            self._timer_busqueda.timeout.connect(self._filtrar_y_poblar)
+        self._timer_busqueda.start(300)
+
     def _aplicar_filtro_estado(self) -> None:
         # Los checkboxes son mutuamente excluyentes
         if self.chk_porcentaje_bcv.isChecked() and self.chk_sin_porcentaje_bcv.isChecked():
@@ -871,6 +896,9 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
 
     def _poblar_tabla(self, comisiones: list[ComisionFactura]) -> None:
         grupos = _agrupar_comisiones_por_factura(comisiones)
+        texto = self.buscar_input.text().strip().lower()
+        if texto:
+            grupos = [g for g in grupos if texto in (g["cliente_nombre"] or "").lower()]
         self.tabla.setRowCount(len(grupos))
         self.grupos_filtrados = grupos
         total_pendiente = Decimal("0.00")

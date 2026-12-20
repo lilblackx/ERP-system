@@ -457,6 +457,10 @@ class FacturaVenta(Base):
     # migrations/0116_facturas_vencidas_autorizacion.sql y VentaService.emitir_factura().
     motivo_facturas_vencidas: Mapped[str | None] = mapped_column(String(255))
     autorizado_por_facturas_vencidas: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
+    # Snapshot JSON de las lineas al anular (ver migrations/0118): anular_factura()
+    # borra factura_detalle para reponer stock, y obtener_factura() reconstruye el
+    # detalle informativo desde aqui.
+    detalle_anulado: Mapped[str | None] = mapped_column(Text)
     modificado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
     # Vuelto (cambio) de una factura de contado cuando las formas de pago exceden
     # total_a_cobrar -- el excedente siempre se entrega al cliente (no hay "saldo a

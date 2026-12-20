@@ -10,11 +10,18 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from app.db.models import Auditoria, CompraOCDetalle, NotaDevolucion, NotaDevolucionDetalle, NotaRecepcion
+from app.db.models import (
+    Auditoria,
+    CompraOCDetalle,
+    NotaDevolucion,
+    NotaDevolucionDetalle,
+    NotaRecepcion,
+    ProductoPrecio,
+)
 from app.services.compra_oc import CompraOCService
 from app.services.compras import CompraService
 from app.services.nota_recepcion import NotaRecepcionService
-from tests.factories import crear_producto, crear_proveedor, crear_usuario_admin
+from tests.factories import crear_precio_producto, crear_producto, crear_proveedor, crear_usuario_admin
 
 
 def _oc_recibida(db_session, admin, proveedor, producto, solicitada, recibida, rechazada=0, precio="5.00"):
@@ -557,3 +564,112 @@ def test_devolucion_con_el_producto_repetido_no_supera_lo_rechazado(db_session):
 
     db_session.rollback()
     assert _total_devuelto(db_session, id_nr) == Decimal("0")
+
+
+# ===== Costo y precios de venta capturados en la OC (se vuelcan al producto) =====
+
+
+def _precio_de(db_session, producto):
+    return db_session.query(ProductoPrecio).filter_by(id_producto=producto.id_producto).one()
+
+
+def test_crear_oc_actualiza_costo_y_precios_del_producto(db_session):
+    admin = crear_usuario_admin(db_session)
+    producto = crear_producto(db_session, costo_producto=Decimal("10.00"))
+    crear_precio_producto(db_session, producto, "20.00")
+    proveedor = crear_proveedor(db_session)
+
+    CompraOCService.crear_oc(
+        db_session,
+        id_proveedor=proveedor.id_proveedor,
+        items=[
+            {
+                "id_producto": producto.id_producto,
+                "cantidad_solicitada": 5,
+                "precio_unitario": "7.50",
+                "precios_venta": {"precio_1": "15.00", "precio_2": "16.00", "precio_3": None},
+            }
+        ],
+        id_usuario=admin.id_usuario,
+    )
+
+    db_session.refresh(producto)
+    assert producto.costo_producto == Decimal("7.50")
+    precio = _precio_de(db_session, producto)
+    assert float(precio.precio_1) == pytest.approx(15.0)
+    assert float(precio.precio_2) == pytest.approx(16.0)
+    # precio_3 venia sin valor (NULL/0) en la fila: un None capturado lo conserva.
+    assert not precio.precio_3
+
+
+def test_crear_oc_sin_precios_solo_actualiza_costo(db_session):
+    admin = crear_usuario_admin(db_session)
+    producto = crear_producto(db_session, costo_producto=Decimal("10.00"))
+    crear_precio_producto(db_session, producto, "20.00")
+    proveedor = crear_proveedor(db_session)
+
+    CompraOCService.crear_oc(
+        db_session,
+        id_proveedor=proveedor.id_proveedor,
+        items=[
+            {
+                "id_producto": producto.id_producto,
+                "cantidad_solicitada": 2,
+                "precio_unitario": "8.00",
+                "precios_venta": {"precio_1": None, "precio_2": None, "precio_3": None},
+            }
+        ],
+        id_usuario=admin.id_usuario,
+    )
+
+    db_session.refresh(producto)
+    assert producto.costo_producto == Decimal("8.00")
+    precio = _precio_de(db_session, producto)
+    assert float(precio.precio_1) == pytest.approx(20.0)
+
+
+def test_crear_oc_crea_fila_de_precio_si_el_producto_no_tenia(db_session):
+    admin = crear_usuario_admin(db_session)
+    producto = crear_producto(db_session, costo_producto=Decimal("4.00"))
+    proveedor = crear_proveedor(db_session)
+
+    CompraOCService.crear_oc(
+        db_session,
+        id_proveedor=proveedor.id_proveedor,
+        items=[
+            {
+                "id_producto": producto.id_producto,
+                "cantidad_solicitada": 1,
+                "precio_unitario": "5.00",
+                "precios_venta": {"precio_1": "9.00"},
+            }
+        ],
+        id_usuario=admin.id_usuario,
+    )
+
+    precio = _precio_de(db_session, producto)
+    assert precio.tipo_precio == "UNICO"
+    assert float(precio.precio_1) == pytest.approx(9.0)
+    # porcentaje_ganancia = (precio_1 - costo) / costo * 100 con el costo nuevo (5.00).
+    assert float(precio.porcentaje_ganancia) == pytest.approx(80.0)
+
+
+def test_crear_oc_con_precios_exige_precio_1_en_producto_sin_precio(db_session):
+    admin = crear_usuario_admin(db_session)
+    producto = crear_producto(db_session)
+    proveedor = crear_proveedor(db_session)
+
+    with pytest.raises(ValueError, match="Precio 1"):
+        CompraOCService.crear_oc(
+            db_session,
+            id_proveedor=proveedor.id_proveedor,
+            items=[
+                {
+                    "id_producto": producto.id_producto,
+                    "cantidad_solicitada": 1,
+                    "precio_unitario": "5.00",
+                    "precios_venta": {"precio_2": "9.00"},
+                }
+            ],
+            id_usuario=admin.id_usuario,
+        )

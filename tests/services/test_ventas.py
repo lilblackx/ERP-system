@@ -1746,6 +1746,47 @@ def test_obtener_factura_anulada_estado_visual_anulada(db_session):
     assert resultado["factura"].estado_visual == "ANULADA"
 
 
+def test_obtener_factura_anulada_muestra_el_detalle_del_snapshot(db_session):
+    """La anulacion borra factura_detalle (repone stock), pero obtener_factura()
+    reconstruye las lineas desde factura_venta.detalle_anulado para que el detalle
+    siga siendo visible, solo informativo."""
+    admin = crear_usuario_admin(db_session)
+    vendedor = crear_vendedor(db_session)
+    producto = crear_producto(db_session, cantidad_unidad=50, nombre_producto="Harina PAN")
+    crear_precio_producto(db_session, producto, "20.00")
+    cliente = crear_cliente(db_session)
+
+    factura = VentaService.emitir_factura(
+        db_session,
+        id_cliente=cliente.id_cliente,
+        id_usuario=admin.id_usuario,
+        id_vendedor=vendedor.id_vendedor,
+        condicion_pago="contado",
+        pagos=pago_contado(db_session),
+        items=[
+            {
+                "id_producto": producto.id_producto,
+                "cantidad": 3,
+                "precio_unitario": "20.00",
+                "tipo_venta": "unidad",
+                "observaciones": "Nota de prueba",
+            }
+        ],
+    )
+    VentaService.anular_factura(db_session, factura.id_factura, id_usuario=admin.id_usuario, motivo="Error")
+
+    resultado = VentaService.obtener_factura(db_session, factura.id_factura, id_usuario=admin.id_usuario)
+
+    assert len(resultado["detalles"]) == 1
+    detalle = resultado["detalles"][0]
+    assert detalle.producto.nombre_producto == "Harina PAN"
+    assert detalle.producto.cod_producto == producto.cod_producto
+    assert detalle.tipo_venta == "unidad"
+    assert detalle.cantidad_producto == Decimal("3")
+    assert detalle.precio_unitario == Decimal("20.00")
+    assert detalle.observaciones_item == "Nota de prueba"
+
+
 def test_obtener_factura_inexistente_falla(db_session):
     admin = crear_usuario_admin(db_session)
     with pytest.raises(ValueError, match="Factura no encontrada"):

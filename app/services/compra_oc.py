@@ -15,13 +15,16 @@ from app.db.models import (
     CompraOCDetalle,
     CompraOCEnmienda,
     Inventario,
+    ProductoPrecio,
     Proveedor,
 )
 from app.services.auditoria import AuditoriaService
 from app.services.busqueda_sql import contiene, patron_contiene
 from app.services.correlativos import siguiente_numero
+from app.services.inventario import TIPO_PRECIO_UNICO, PrecioService
 from app.services.paginacion import paginar
 from app.services.permisos import require_permiso
+from app.utils.decimal_utils import to_decimal
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +39,75 @@ def _generar_numero_oc(session: Session) -> str:
 
 def _generar_numero_enmienda(session: Session) -> str:
     return f"ENM-{siguiente_numero(session, 'enmienda_oc'):06d}"
+
+
+def _aplicar_costo_y_precios_desde_oc(session: Session, item: dict) -> dict | None:
+    """Vuelca a la ficha del producto lo capturado en la OC: el precio_unitario de la
+    linea ES el costo (inventario.costo_producto, se refleja en el modulo Productos) y,
+    si la linea trae 'precios_venta' ({precio_1, precio_2, precio_3}; None = conservar
+    el valor actual de la fila), actualiza producto_precios (tipo UNICO, el unico que
+    queda tras migrations/0011). Corre dentro de la transaccion de crear_oc -- si algo
+    falla, la OC no queda creada. No exige 'inventario'/'editar': capturar costo y
+    precio al comprar es parte del propio 'compras'/'crear_oc' (a diferencia de
+    PrecioService.establecer_precio, que edita la ficha desde el modulo Productos).
+    Devuelve un resumen de los cambios para la auditoria, o None si no hubo ninguno."""
+    producto = session.get(Inventario, item["id_producto"])
+    costo = Decimal(str(item["precio_unitario"])).quantize(Decimal("0.01"))
+    precios = item.get("precios_venta")
+    if precios is not None and not any(v is not None for v in precios.values()):
+        precios = None
+    cambios: dict = {}
+
+    costo_anterior = producto.costo_producto
+    if costo_anterior != costo:
+        cambios["costo"] = {"anterior": str(costo_anterior), "nuevo": str(costo)}
+        producto.costo_producto = costo
+
+    if precios:
+        fila = session.execute(
+            select(ProductoPrecio)
+            .where(ProductoPrecio.id_producto == producto.id_producto)
+            .with_hint(ProductoPrecio, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
+        ).scalar_one_or_none()
+
+        capturados = {
+            campo: (None if precios.get(campo) is None else to_decimal(precios.get(campo)))
+            for campo in ("precio_1", "precio_2", "precio_3")
+        }
+        if fila is None:
+            precio_1 = capturados["precio_1"]
+            if precio_1 is None or precio_1 <= 0:
+                raise ValueError(
+                    f"El producto '{producto.nombre_producto}' necesita Precio 1 para registrar sus precios de venta"
+                )
+            fila = ProductoPrecio(
+                id_producto=producto.id_producto,
+                tipo_precio=TIPO_PRECIO_UNICO,
+                precio_1=precio_1,
+                precio_2=capturados["precio_2"] or Decimal("0.00"),
+                precio_3=capturados["precio_3"] or Decimal("0.00"),
+                porcentaje_ganancia=PrecioService._calcular_margen(costo, precio_1),
+            )
+            session.add(fila)
+            cambios["precios"] = {"anterior": None, "nuevo": {k: str(v) for k, v in capturados.items()}}
+        else:
+            anteriores = {campo: to_decimal(getattr(fila, campo)) for campo in ("precio_1", "precio_2", "precio_3")}
+            nuevos = {
+                campo: (capturados[campo] if capturados[campo] is not None else anteriores[campo])
+                for campo in ("precio_1", "precio_2", "precio_3")
+            }
+            if any(nuevos[campo] != anteriores[campo] for campo in nuevos):
+                for campo, valor in nuevos.items():
+                    setattr(fila, campo, valor)
+                fila.porcentaje_ganancia = PrecioService._calcular_margen(costo, nuevos["precio_1"])
+                cambios["precios"] = {
+                    "anterior": {campo: str(valor) for campo, valor in anteriores.items()},
+                    "nuevo": {campo: str(valor) for campo, valor in nuevos.items()},
+                }
+
+    if not cambios:
+        return None
+    return {"id_producto": producto.id_producto, "cod_producto": producto.cod_producto, "cambios": cambios}
 
 
 def _validar_items_oc(items: list[dict]) -> None:
@@ -112,6 +184,15 @@ class CompraOCService:
                 )
             )
 
+        # Costo (precio_unitario de la linea) y precios de venta capturados en la OC se
+        # vuelcan a la ficha del producto en la MISMA transaccion -- si falla, la OC no
+        # queda creada a medias.
+        actualizaciones_productos = []
+        for item in items:
+            resumen = _aplicar_costo_y_precios_desde_oc(session, item)
+            if resumen is not None:
+                actualizaciones_productos.append(resumen)
+
         session.commit()
         session.refresh(oc)
 
@@ -133,6 +214,14 @@ class CompraOCService:
                 "total_oc": str(oc.total_oc),
             },
         )
+        if actualizaciones_productos:
+            AuditoriaService.registrar_evento(
+                session,
+                id_usuario=id_usuario,
+                accion="ACTUALIZAR_PRODUCTOS_DESDE_OC",
+                modulo="COMPRAS",
+                detalle={"numero_oc": oc.numero_oc, "productos": actualizaciones_productos},
+            )
         return oc
 
     @staticmethod

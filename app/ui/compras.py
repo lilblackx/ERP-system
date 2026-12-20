@@ -51,7 +51,7 @@ from app.services.compra_oc import CompraOCService
 from app.services.compras import CompraService, cantidades_por_facturar
 from app.services.empresa import EmpresaService
 from app.services.exportacion import exportar_excel, exportar_pdf, valor_para_exportar
-from app.services.inventario import ProductoService
+from app.services.inventario import PrecioService, ProductoService
 from app.services.nota_recepcion import NotaRecepcionService
 from app.services.permisos import PermisoDenegadoError
 from app.services.proveedores import ProveedorService
@@ -409,9 +409,30 @@ class OrdenCompraFormDialog(QDialog):
         fila_agregar.addWidget(btn_agregar)
         layout.addLayout(fila_agregar)
 
-        self.tabla_items = _tabla_lecturas(["Producto", "Cantidad", "Precio Unit.", "Subtotal", ""])
-        self.tabla_items.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        self.tabla_items.setColumnWidth(4, 70)
+        # Precios de venta del producto (Precio 1/2/3 de producto_precios): al crear la
+        # OC se vuelcan a la ficha del producto junto con el costo (precio_unitario de
+        # la linea). Vacio = conservar el precio que ya tiene el producto.
+        fila_precios = QHBoxLayout()
+        fila_precios.setSpacing(6)
+        lbl_precios = QLabel("Precios de venta:")
+        lbl_precios.setStyleSheet(f"font-size: 12px; color: {COLOR_TEXT_MUTED};")
+        fila_precios.addWidget(lbl_precios)
+        self.precio_venta_inputs = []
+        for i in range(1, 4):
+            lbl_num = QLabel(f"P{i}")
+            lbl_num.setStyleSheet(f"font-size: 12px; color: {COLOR_TEXT_MUTED};")
+            fila_precios.addWidget(lbl_num)
+            inp = NumericLineEdit(NumericFieldType.AMOUNT, decimals=2, min_value=Decimal("0"))
+            inp.setFixedHeight(32)
+            inp.setFixedWidth(90)
+            self.precio_venta_inputs.append(inp)
+            fila_precios.addWidget(inp)
+        fila_precios.addStretch()
+        layout.addLayout(fila_precios)
+
+        self.tabla_items = _tabla_lecturas(["Producto", "Cantidad", "Precio Unit.", "Subtotal", "Precios Venta", ""])
+        self.tabla_items.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
+        self.tabla_items.setColumnWidth(5, 70)
         alinear_encabezados(
             self.tabla_items,
             {
@@ -419,6 +440,7 @@ class OrdenCompraFormDialog(QDialog):
                 1: Qt.AlignmentFlag.AlignRight,
                 2: Qt.AlignmentFlag.AlignRight,
                 3: Qt.AlignmentFlag.AlignRight,
+                4: Qt.AlignmentFlag.AlignLeft,
             },
         )
         self.tabla_items.setMinimumHeight(140)
@@ -520,11 +542,25 @@ class OrdenCompraFormDialog(QDialog):
     def _on_producto_cambiado(self) -> None:
         id_producto = self.producto_combo.currentData()
         self.cantidad_input.set_value(1)
+        for inp in self.precio_venta_inputs:
+            inp.set_value(None)
         if id_producto is None:
             self.precio_input.set_value(0)
             return
         producto = next((p for p in self._productos if p.id_producto == id_producto), None)
         self.precio_input.set_value(producto.costo_producto if producto and producto.costo_producto else 0)
+        # Precargar los precios de venta actuales del producto: lo que el usuario no
+        # toque se conserva al crear la OC. Sin permiso de lectura quedan vacios.
+        try:
+            precio = PrecioService.obtener_precio(self.session, id_producto, id_usuario=self.id_usuario)
+        except PermisoDenegadoError:
+            precio = None
+        if precio is not None:
+            for inp, valor in zip(
+                self.precio_venta_inputs, (precio.precio_1, precio.precio_2, precio.precio_3), strict=True
+            ):
+                if valor:
+                    inp.set_value(valor)
 
     # ── Carrito ────────────────────────────────────────────────────────────
 
@@ -538,13 +574,22 @@ class OrdenCompraFormDialog(QDialog):
         # los usa con precision completa -- pasar por float perderia esos 4 decimales.
         cantidad = self.cantidad_input.get_value()
         precio = self.precio_input.get_value()
-        if cantidad <= 0 or precio <= 0:
+        if cantidad is None or cantidad <= 0 or precio is None or precio <= 0:
             MessageBox.warning(self, "Datos inválidos", "Cantidad y precio deben ser mayores a cero.")
             return
+        # 0/vacio en un precio de venta = "conservar el actual" (None), no ponerlo en 0.
+        precios_venta = {
+            f"precio_{i}": (valor if (valor := inp.get_value()) is not None and valor > 0 else None)
+            for i, inp in enumerate(self.precio_venta_inputs, start=1)
+        }
+        if not any(precios_venta.values()):
+            precios_venta = None
         nombre = self.producto_combo.currentText()
         existente = next((it for it in self.items if it["id_producto"] == id_producto), None)
         if existente is not None:
             existente["cantidad"] += cantidad
+            if precios_venta is not None:
+                existente["precios_venta"] = precios_venta
         else:
             self.items.append(
                 {
@@ -552,6 +597,7 @@ class OrdenCompraFormDialog(QDialog):
                     "nombre_producto": nombre,
                     "cantidad": cantidad,
                     "precio": precio,
+                    "precios_venta": precios_venta,
                 }
             )
         self._refrescar_tabla()
@@ -582,6 +628,18 @@ class OrdenCompraFormDialog(QDialog):
             item_subtotal = QTableWidgetItem(f"${float(subtotal):,.2f}")
             item_subtotal.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.tabla_items.setItem(fila, 3, item_subtotal)
+
+            precios = item.get("precios_venta")
+            if precios:
+                valores = (precios["precio_1"], precios["precio_2"], precios["precio_3"])
+                partes = [f"P{i}: ${float(v):,.2f}" for i, v in enumerate(valores, start=1) if v]
+                texto_precios = "  ".join(partes) if partes else "—"
+            else:
+                texto_precios = "—"
+            item_precios = QTableWidgetItem(texto_precios)
+            item_precios.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            self.tabla_items.setItem(fila, 4, item_precios)
+
             btn_quitar = QPushButton()
             btn_quitar.setObjectName("BtnQuitarIcono")
             btn_quitar.setIcon(qta.icon("fa5s.trash-alt", color=COLOR_DANGER))
@@ -589,7 +647,7 @@ class OrdenCompraFormDialog(QDialog):
             btn_quitar.setFixedSize(26, 26)
             btn_quitar.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_quitar.clicked.connect(lambda checked, i=fila: self._quitar_item(i))
-            self.tabla_items.setCellWidget(fila, 4, btn_quitar)
+            self.tabla_items.setCellWidget(fila, 5, btn_quitar)
 
         # setCellWidget() no ajusta la altura de fila sola (a diferencia de un
         # QTableWidgetItem de texto, cuyo sizeHint si participa del calculo automatico) --
@@ -621,6 +679,7 @@ class OrdenCompraFormDialog(QDialog):
                         "id_producto": it["id_producto"],
                         "cantidad_solicitada": it["cantidad"],
                         "precio_unitario": it["precio"],
+                        "precios_venta": it.get("precios_venta"),
                     }
                     for it in self.items
                 ],

@@ -9,7 +9,9 @@ panel no la duplica.
 Abrir/cerrar turno esta restringido a ADMIN y CAJERO en el servicio
 (_require_admin_o_cajero en tesoreria.py, no el RBAC generico de 'cajas'/'editar') -- un
 usuario con otro rol ve el listado (con 'cajas'/'ver') pero el boton de cierre le devuelve
-PermisoDenegadoError. Crear cajas sigue siendo solo ADMIN (_require_admin)."""
+PermisoDenegadoError. Crear cajas sigue siendo solo ADMIN (_require_admin). Renombrar
+una caja pasa por la matriz ('cajas'/'editar'): por defecto solo ADMIN la tiene, y un
+ADMIN puede otorgarla a otro rol desde Roles de Usuario."""
 
 import logging
 from datetime import date, datetime
@@ -118,9 +120,10 @@ class CajaFormDialog(QDialog):
     alta una caja fisica desde la app, solo de abrir/cerrar el turno de una ya existente.
     """
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, nombre_actual: str | None = None):
         super().__init__(parent)
-        self.setWindowTitle("Nueva Caja")
+        self._editando = nombre_actual is not None
+        self.setWindowTitle("Editar Caja" if self._editando else "Nueva Caja")
         self.setMinimumWidth(360)
         self.setStyleSheet(DIALOG_STYLE_MOVIMIENTO)
 
@@ -132,13 +135,15 @@ class CajaFormDialog(QDialog):
         self.nombre_input = QLineEdit()
         self.nombre_input.setPlaceholderText("Ej. Caja Principal")
         self.nombre_input.setMaxLength(50)
+        if nombre_actual is not None:
+            self.nombre_input.setText(nombre_actual)
         layout.addWidget(self.nombre_input)
 
         botones = QHBoxLayout()
         btn_cancelar = QPushButton("Cancelar")
         btn_cancelar.setStyleSheet(BUTTON_SECONDARY_QSS)
         btn_cancelar.clicked.connect(self.reject)
-        btn_guardar = QPushButton("Crear")
+        btn_guardar = QPushButton("Guardar" if self._editando else "Crear")
         btn_guardar.setStyleSheet(BUTTON_PRIMARY_QSS)
         btn_guardar.clicked.connect(self.accept)
         botones.addStretch()
@@ -579,6 +584,11 @@ class CajasPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
         btn_historial.setStyleSheet(BUTTON_SECONDARY_QSS)
         btn_historial.clicked.connect(self.ver_historial_movimientos)
 
+        btn_editar = QPushButton("Editar")
+        btn_editar.setIcon(qta.icon("fa5s.edit", color=COLOR_TEXT_DARK))
+        btn_editar.setStyleSheet(BUTTON_SECONDARY_QSS)
+        btn_editar.clicked.connect(self.editar_caja_seleccionada)
+
         btn_cerrar = QPushButton("Cerrar Turno")
         btn_cerrar.setIcon(qta.icon("fa5s.lock", color="white"))
         btn_cerrar.setStyleSheet(BUTTON_PRIMARY_QSS)
@@ -587,6 +597,8 @@ class CajasPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
         if self._puede("crear"):
             h.addWidget(self.btn_movimiento)
         h.addWidget(btn_historial)
+        if self._puede("editar"):
+            h.addWidget(btn_editar)
         if self._es_admin_o_cajero():
             h.addWidget(btn_cerrar)
         return w
@@ -618,6 +630,44 @@ class CajasPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             session.rollback()
             logger.exception("Fallo al crear la caja")
             MessageBox.critical(self, "Error", "No se pudo crear la caja.")
+        finally:
+            session.close()
+
+    def editar_caja_seleccionada(self) -> None:
+        if not self._exigir_permiso("editar", "No tienes permiso para editar cajas."):
+            return
+        id_caja = self._fila_seleccionada_id()
+        if id_caja is None:
+            return
+
+        session = self.session_factory()
+        try:
+            caja = session.get(Caja, id_caja)
+            if caja is None:
+                MessageBox.warning(self, "Error", "Caja no encontrada.")
+                return
+            dialogo = CajaFormDialog(parent=self, nombre_actual=caja.nombre_caja or "")
+            if not dialogo.exec():
+                return
+            nombre = dialogo.get_nombre()
+            CajaService.actualizar_nombre_caja(
+                session,
+                id_caja=id_caja,
+                nombre_caja=nombre,
+                id_usuario=self.usuario.id_usuario,
+            )
+            self.cargar_cajas()
+            MessageBox.information(self, "Caja actualizada", f"La caja fue renombrada a '{nombre}'.")
+        except ValueError as exc:
+            session.rollback()
+            MessageBox.warning(self, "Dato inválido", str(exc))
+        except PermisoDenegadoError as exc:
+            session.rollback()
+            MessageBox.warning(self, "Sin permiso", str(exc))
+        except Exception:
+            session.rollback()
+            logger.exception("Fallo al editar la caja %s", id_caja)
+            MessageBox.critical(self, "Error", "No se pudo editar la caja.")
         finally:
             session.close()
 

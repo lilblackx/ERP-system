@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.db.models import Rol, Usuario
+from app.db.models import Caja, Rol, Usuario
 from app.services.permisos import PermisoDenegadoError, PermisoService
 from app.services.tesoreria import BancoService, CajaService
 from tests.factories import (
@@ -236,6 +236,60 @@ def test_crear_caja_usuario_no_admin_falla(db_session):
 
     with pytest.raises(PermisoDenegadoError):
         CajaService.crear_caja(db_session, "Caja Z", id_usuario=usuario.id_usuario)
+
+
+def test_actualizar_nombre_caja(db_session):
+    """Renombrar usa la matriz RBAC ('cajas'/'editar'), no el rol literal: ADMIN
+    bypassa y pasa; un rol con el permiso otorgado explicitamente tambien."""
+    admin = crear_usuario_admin(db_session)
+    caja = crear_caja(db_session, nombre_caja="Caja Vieja")
+
+    actualizada = CajaService.actualizar_nombre_caja(
+        db_session, caja.id_caja, "Caja Nueva", id_usuario=admin.id_usuario
+    )
+    assert actualizada.nombre_caja == "Caja Nueva"
+
+    # Rol custom con 'cajas'/'editar' asignado: la matriz lo habilita (configurable
+    # desde Roles de Usuario).
+    rol = crear_rol(db_session)
+    permiso = crear_permiso(db_session, recurso="cajas", accion="editar")
+    PermisoService.asignar_permiso(db_session, rol.id_rol, permiso.id_permiso, id_usuario=admin.id_usuario)
+    usuario = crear_usuario(db_session, id_rol=rol.id_rol)
+
+    otra = CajaService.actualizar_nombre_caja(
+        db_session, caja.id_caja, "Caja Renombrada", id_usuario=usuario.id_usuario
+    )
+    assert otra.nombre_caja == "Caja Renombrada"
+
+
+def test_actualizar_nombre_caja_sin_permiso_falla(db_session):
+    """Un rol sin 'cajas'/'editar' no renombra -- ni siquiera con 'cajas'/'crear'
+    (que es lo que tiene el CAJERO)."""
+    admin = crear_usuario_admin(db_session)
+    rol = crear_rol(db_session)
+    for accion in ("ver", "crear"):
+        permiso = crear_permiso(db_session, recurso="cajas", accion=accion)
+        PermisoService.asignar_permiso(db_session, rol.id_rol, permiso.id_permiso, id_usuario=admin.id_usuario)
+    usuario = crear_usuario(db_session, id_rol=rol.id_rol)
+    caja = crear_caja(db_session, nombre_caja="Caja Fija")
+
+    with pytest.raises(PermisoDenegadoError):
+        CajaService.actualizar_nombre_caja(db_session, caja.id_caja, "Otro Nombre", id_usuario=usuario.id_usuario)
+
+    assert db_session.get(Caja, caja.id_caja).nombre_caja == "Caja Fija"
+
+
+def test_actualizar_nombre_caja_validaciones(db_session):
+    admin = crear_usuario_admin(db_session)
+    caja = crear_caja(db_session, nombre_caja="Caja A")
+    crear_caja(db_session, nombre_caja="Caja B")
+
+    with pytest.raises(ValueError, match="obligatorio"):
+        CajaService.actualizar_nombre_caja(db_session, caja.id_caja, "   ", id_usuario=admin.id_usuario)
+    with pytest.raises(ValueError, match="no encontrada"):
+        CajaService.actualizar_nombre_caja(db_session, 999999, "X", id_usuario=admin.id_usuario)
+    with pytest.raises(ValueError, match="Ya existe"):
+        CajaService.actualizar_nombre_caja(db_session, caja.id_caja, "Caja B", id_usuario=admin.id_usuario)
 
 
 def test_abrir_caja(db_session):

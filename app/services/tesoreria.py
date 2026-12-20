@@ -580,6 +580,59 @@ class CajaService:
         return caja
 
     @staticmethod
+    def actualizar_nombre_caja(session: Session, id_caja: int, nombre_caja: str, id_usuario: int | None) -> Caja:
+        """Renombra una caja (solo el nombre -- su turno y configuracion no se editan aca).
+        Pasa por la matriz RBAC ('cajas'/'editar'): ADMIN la tiene por bypass y ningun
+        seed se la da a otro rol, asi que por defecto solo ADMIN renombra; un ADMIN
+        puede otorgarla a otro rol desde Roles de Usuario. Distinto de crear_caja()
+        (_require_admin, rol literal) y de abrir/cerrar turno (_require_admin_o_cajero):
+        renombrar no mueve dinero ni abre turnos."""
+        require_permiso(session, id_usuario, "cajas", "editar")
+        nombre_caja = (nombre_caja or "").strip()
+        if not nombre_caja:
+            raise ValueError("El nombre de la caja es obligatorio")
+        caja = session.get(Caja, id_caja)
+        if caja is None:
+            raise ValueError("Caja no encontrada")
+        nombre_anterior = caja.nombre_caja
+        if nombre_anterior == nombre_caja:
+            return caja
+        caja.nombre_caja = nombre_caja
+        try:
+            session.commit()
+        except Exception as e:
+            session.rollback()
+            if _es_deadlock(e):
+                raise
+            if es_duplicado(e, "UQ_cajas_nombre_caja"):
+                raise ValueError(f"Ya existe una caja llamada '{nombre_caja}'") from e
+            if _es_lock_timeout(e):
+                raise ValueError("La operación tardó demasiado esperando acceso a la cuenta. Intente de nuevo.") from e
+            raise ValueError(traducir_error_trigger(e)) from e
+        session.refresh(caja)
+
+        logger.info(
+            "Caja renombrada: id=%s '%s' -> '%s' usuario=%s",
+            caja.id_caja,
+            nombre_anterior,
+            caja.nombre_caja,
+            id_usuario,
+        )
+
+        AuditoriaService.registrar_evento(
+            session,
+            id_usuario=id_usuario,
+            accion="EDITAR_CAJA",
+            modulo="CAJAS",
+            detalle={
+                "id_caja": caja.id_caja,
+                "nombre_anterior": nombre_anterior,
+                "nombre_caja": caja.nombre_caja,
+            },
+        )
+        return caja
+
+    @staticmethod
     def motivo_que_impide_abrir(session: Session, id_usuario: int) -> str | None:
         """Para avisar ANTES de que el cajero elija caja y saldo. Es informativo: abrir_caja() vuelve a
         comprobarlo bajo bloqueo."""
