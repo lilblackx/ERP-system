@@ -33,6 +33,10 @@ preferencias_ui.json
 config.env.bak
 clave_servidor.bin
 
+# Configuracion del editor y soporte de escritorio Windows de la app movil (no se publica)
+.idea/
+mobile_app/windows/
+
 # Artefactos locales (PDF de prueba, resultados de pytest)
 /FV-*.pdf
 /clientes.pdf
