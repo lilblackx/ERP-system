@@ -36,9 +36,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from sqlalchemy import func
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.db.models import CuentaPorCobrar, FacturaVenta, Usuario
+from app.db.models import CuentaPorCobrar, Usuario
 from app.services.db_utils import reintentar_en_deadlock
 from app.services.empresa import EmpresaService
 from app.services.exportacion import exportar_excel, exportar_pdf, valor_para_exportar
@@ -49,6 +50,7 @@ from app.services.moneda_cuentas import (
     moneda_para_metodo,
     nombre_moneda,
 )
+from app.services.notas_credito import NotaCreditoService
 from app.services.paginacion import paginar_lista
 from app.services.pagos import PagoService
 from app.services.permisos import PermisoDenegadoError
@@ -56,16 +58,20 @@ from app.services.tasas import TasaService
 from app.services.tesoreria import BancoService, CajaService
 from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.carga_asincrona import CargaAsincronaMixin, sesion_para_dialogo
+from app.ui.confirmacion import CambioDeSaldo, Resumen, confirmar_operacion, monto_usd
 from app.ui.conversion_bolivares import ConversionBolivaresMixin
 from app.ui.exportacion_completa import POR_PAGINA_EXPORTACION, ExportacionCompletaMixin
 from app.ui.factura_detalle_dialog import VerFacturaDesdeFilaMixin
 from app.ui.filtros_catalogo import llenar_combo_vendedores, tarea_vendedores_para_filtro
+from app.ui.historial_cliente_window import VISTA_ESTADO_CUENTA, HistorialClienteWindow
 from app.ui.message_box import MessageBox
 from app.ui.numeric_inputs import NumericFieldType, NumericLineEdit, _as_decimal
 from app.ui.paginacion import ControlPaginacion, MixinPaginacion
 from app.ui.pago_linea_dialog import METODOS_PAGO, METODOS_QUE_REQUIEREN_CAJA
 from app.ui.pantalla import ajustar_tamano, hacer_desplazable
-from app.ui.permisos_ui import MixinPermisos
+from app.ui.permisos_ui import MixinPermisos, tiene_permiso
+from app.ui.referencia_duplicada import advertir_referencia_duplicada
+from app.ui.seleccionar_cliente_dialog import SeleccionarClienteDialog
 from app.ui.styles import (
     ASTERISCO_REQUERIDO,
     BUTTON_SECONDARY_QSS,
@@ -256,11 +262,12 @@ class PagoCobroDialog(ConversionBolivaresMixin, QDialog):
         lbl_saldo.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {COLOR_TEXT_MUTED};")
         layout.addWidget(lbl_saldo)
 
-        # Mostrar saldo a favor del cliente (desde la tabla cuentas_por_cobrar)
-        saldo_favor_cuenta = getattr(self.cuenta, "saldo_favor", Decimal("0.00"))
-        if saldo_favor_cuenta is None:
-            saldo_favor_cuenta = Decimal("0.00")
-        if cliente and saldo_favor_cuenta > 0:
+        # Saldo a favor del cliente, sumado de sus notas (la columna de la cuenta es una copia que puede estar en 0).
+        saldo_favor_cuenta = Decimal("0.00")
+        if cliente:
+            saldos = NotaCreditoService.saldos_a_favor_por_cliente(self.session, [cliente.id_cliente], es_bcv=False)
+            saldo_favor_cuenta = saldos.get(cliente.id_cliente, saldo_favor_cuenta)
+        if saldo_favor_cuenta > 0:
             lbl_saldo_favor = QLabel(f"Saldo a favor: ${float(saldo_favor_cuenta):,.2f}")
             lbl_saldo_favor.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {COLOR_SUCCESS};")
             layout.addWidget(lbl_saldo_favor)
@@ -348,6 +355,15 @@ class PagoCobroDialog(ConversionBolivaresMixin, QDialog):
         self.referencia_input.setMaxLength(100)  # columna referencia VARCHAR(100)
         layout.addWidget(lbl_ref)
         layout.addWidget(self.referencia_input)
+
+        lbl_desc = QLabel("Descripción")
+        lbl_desc.setProperty("class", "FormLabel")
+        self.descripcion_input = QLineEdit()
+        self.descripcion_input.setPlaceholderText("Opcional")
+        self.descripcion_input.setFixedHeight(32)
+        self.descripcion_input.setMaxLength(255)  # columna descripcion VARCHAR(255)
+        layout.addWidget(lbl_desc)
+        layout.addWidget(self.descripcion_input)
 
         root.addWidget(card, stretch=1)
 
@@ -543,6 +559,36 @@ class PagoCobroDialog(ConversionBolivaresMixin, QDialog):
                 # Siempre guardar el ID de la tasa si está seleccionada
                 id_tasa = self._id_tasa_seleccionada
 
+            # Zelle y Binance se pagan en dolares: ahi no se muestra un equivalente en otra moneda.
+            equivalente = None
+            if monto_bolivares and metodo not in METODOS_EN_DOLARES:
+                equivalente = f"{monto_bolivares:,.2f}"
+            monto_cobro = self.monto_input.get_value() or 0
+            factura = self.cuenta.factura
+            cliente = factura.cliente.nombre_razon_social if factura and factura.cliente else None
+            if not confirmar_operacion(
+                self,
+                Resumen(
+                    "Confirmar cobro",
+                    "Registrar cobro",
+                    subtitulo=" · ".join(filter(None, [cliente, factura.numero_factura if factura else None])),
+                    icono="fa5s.hand-holding-usd",
+                    saldo=CambioDeSaldo("Saldo de la factura", self.cuenta.saldo_pendiente, "Este cobro", monto_cobro),
+                    datos=[
+                        ("Método", self.metodo_combo.currentText()),
+                        ("Entra en", self.origen_combo.currentText()),
+                        ("Monto en moneda local", equivalente),
+                        ("Referencia", self.referencia_input.text().strip()),
+                    ],
+                    aviso="Una vez registrado, el cobro no se puede anular desde el sistema.",
+                ),
+            ):
+                return
+
+            referencia = self.referencia_input.text().strip() or None
+            if referencia and not advertir_referencia_duplicada(self, self.session, referencia):
+                return
+
             self.pago_creado = reintentar_en_deadlock(
                 lambda: PagoService.registrar_pago_cobro(
                     self.session,
@@ -558,7 +604,8 @@ class PagoCobroDialog(ConversionBolivaresMixin, QDialog):
                     id_caja=id_origen if tipo_origen == "caja" else None,
                     id_cuenta_bancaria=id_origen if tipo_origen == "banco" else None,
                     id_tasa=id_tasa,
-                    referencia=self.referencia_input.text().strip() or None,
+                    referencia=referencia,
+                    descripcion=self.descripcion_input.text().strip() or None,
                     id_usuario=self.id_usuario,
                 ),
                 session=self.session,
@@ -580,6 +627,15 @@ class PagoCobroDialog(ConversionBolivaresMixin, QDialog):
             liberar_boton(self.btn_cobrar)
 
         self.accept()
+
+
+# La deuda de un cliente se suma sobre TODAS sus cuentas: el listado pagina de a 20 e incluye las ya pagadas.
+TODAS_LAS_CUENTAS = 1_000_000
+
+
+def _deuda_abierta(cuentas) -> Decimal:
+    """Lo mismo que amortiza el abono general: cuentas pendientes o parciales."""
+    return sum((c.saldo_pendiente for c in cuentas if c.estado in ("pendiente", "parcial")), Decimal("0.00"))
 
 
 class AbonoGeneralDialog(ConversionBolivaresMixin, QDialog):
@@ -638,10 +694,14 @@ class AbonoGeneralDialog(ConversionBolivaresMixin, QDialog):
                 self.session,
                 id_cliente=self.cliente.id_cliente if self.cliente else None,
                 id_usuario=self.id_usuario,
+                por_pagina=TODAS_LAS_CUENTAS,
             )
-            deuda_total = sum(cuenta.saldo_pendiente for cuenta in resultado["items"])
+            deuda_total = _deuda_abierta(resultado["items"])
+            self.deuda_total: Decimal | None = deuda_total
         except Exception:
+            logger.warning("No se pudo calcular la deuda del cliente", exc_info=True)
             deuda_total = Decimal("0.00")
+            self.deuda_total = None
 
         lbl_deuda = QLabel(f"Deuda total: ${float(deuda_total):,.2f}")
         if self.tasa_bcv:
@@ -649,23 +709,26 @@ class AbonoGeneralDialog(ConversionBolivaresMixin, QDialog):
         lbl_deuda.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {COLOR_TEXT_MUTED};")
         layout.addWidget(lbl_deuda)
 
-        # Calcular saldo a favor del cliente (desde la primera cuenta por cobrar del cliente)
+        # Saldo a favor del cliente = suma de saldo_disponible de sus notas de credito
+        # vigentes. Es la fuente real: cuentas_por_cobrar.saldo_favor la mantiene un
+        # trigger que necesita que el cliente tenga al menos una cuenta por cobrar, y
+        # un cliente sin facturas (pago que queda todo como saldo a favor) no tiene.
         saldo_favor = Decimal("0.00")
         if self.cliente:
             try:
-                primera_cuenta = (
-                    self.session.query(CuentaPorCobrar)
-                    .join(
-                        FacturaVenta,
-                        FacturaVenta.id_factura == CuentaPorCobrar.id_factura,
+                from app.db.models import NotaCreditoCliente
+
+                saldo_favor = (
+                    self.session.query(func.coalesce(func.sum(NotaCreditoCliente.saldo_disponible), 0))
+                    .filter(
+                        NotaCreditoCliente.id_cliente == self.cliente.id_cliente,
+                        NotaCreditoCliente.es_bcv == 0,
+                        NotaCreditoCliente.estado == "disponible",
                     )
-                    .filter(FacturaVenta.id_cliente_factura == self.cliente.id_cliente)
-                    .first()
+                    .scalar()
                 )
-                if primera_cuenta:
-                    saldo_favor = getattr(primera_cuenta, "saldo_favor", Decimal("0.00"))
-                    if saldo_favor is None:
-                        saldo_favor = Decimal("0.00")
+                # Sesiones mockeadas en tests devuelven MagicMock: solo un Decimal real cuenta.
+                saldo_favor = saldo_favor if isinstance(saldo_favor, Decimal) else Decimal("0.00")
             except Exception as e:
                 logger.warning(f"Error al obtener saldo a favor: {e}")
                 saldo_favor = Decimal("0.00")
@@ -762,6 +825,15 @@ class AbonoGeneralDialog(ConversionBolivaresMixin, QDialog):
         self.referencia_input.setMaxLength(100)
         layout.addWidget(lbl_ref)
         layout.addWidget(self.referencia_input)
+
+        lbl_desc = QLabel("Descripción")
+        lbl_desc.setProperty("class", "FormLabel")
+        self.descripcion_input = QLineEdit()
+        self.descripcion_input.setPlaceholderText("Opcional")
+        self.descripcion_input.setFixedHeight(32)
+        self.descripcion_input.setMaxLength(255)  # columna descripcion VARCHAR(255)
+        layout.addWidget(lbl_desc)
+        layout.addWidget(self.descripcion_input)
 
         root.addWidget(card, stretch=1)
 
@@ -969,8 +1041,37 @@ class AbonoGeneralDialog(ConversionBolivaresMixin, QDialog):
                     # Si no hay tasa BCV, usar 1.0 como tasa por defecto para efectivo
                     tasa_cambio = Decimal("1.00")
 
+            datos = [
+                ("Método", self.metodo_combo.currentText()),
+                ("Entra en", self.origen_combo.currentText()),
+                ("Referencia", self.referencia_input.text().strip()),
+            ]
+            saldo = None
+            if self.deuda_total is not None:  # si no se pudo consultar la deuda, no se inventa un saldo
+                saldo = CambioDeSaldo(
+                    "Deuda del cliente", self.deuda_total, "Este abono", monto_abono, excedente_a_favor=True
+                )
+            if not confirmar_operacion(
+                self,
+                Resumen(
+                    "Confirmar abono",
+                    "Registrar abono",
+                    subtitulo=self.cliente.nombre_razon_social if self.cliente else "",
+                    icono="fa5s.hand-holding-usd",
+                    saldo=saldo,
+                    monto=None if saldo else ("Monto del abono", monto_usd(monto_abono)),
+                    datos=datos,
+                    aviso="Una vez registrado, el abono no se puede anular desde el sistema.",
+                ),
+            ):
+                return
+
             # Aplicar abono general usando el servicio
             from app.services.pagos import PagoService
+
+            referencia = self.referencia_input.text().strip() or None
+            if referencia and not advertir_referencia_duplicada(self, self.session, referencia):
+                return
 
             self.abono_aplicado = reintentar_en_deadlock(
                 lambda: PagoService.aplicar_abono_general_cliente(
@@ -983,7 +1084,8 @@ class AbonoGeneralDialog(ConversionBolivaresMixin, QDialog):
                     id_cuenta_bancaria=id_origen if tipo_origen == "banco" else None,
                     id_tasa=id_tasa,
                     moneda_pago=moneda_pago_por_tasa(self.tasa_combo.currentText()) if tipo_origen == "banco" else None,
-                    referencia=self.referencia_input.text().strip() or None,
+                    referencia=referencia,
+                    descripcion=self.descripcion_input.text().strip() or None,
                     id_usuario=self.id_usuario,
                 ),
                 session=self.session,
@@ -1017,6 +1119,12 @@ class AbonoGeneralDialog(ConversionBolivaresMixin, QDialog):
             return "No se pudo generar el resumen del abono."
 
         resultado = self.abono_aplicado
+        if not resultado["facturas_actualizadas"] and resultado["es_sobreabono"]:
+            # Cliente sin deuda: "monto aplicado: $0.00" hacia parecer que el pago no habia entrado.
+            return (
+                f"Abono registrado: ${float(resultado['saldo_restante']):,.2f} quedan como saldo a favor del "
+                "cliente.\n\nSe aplicará solo a su próxima factura a crédito."
+            )
         lines = [
             f"Monto total aplicado: ${float(resultado['monto_total_aplicado']):,.2f}",
             f"Facturas actualizadas: {len(resultado['facturas_actualizadas'])}",
@@ -1268,23 +1376,25 @@ class DetalleClienteDialog(VerFacturaDesdeFilaMixin, MixinPermisos, MixinPaginac
             self.tabla.setCellWidget(fila, 5, EstadoBadge(estado_visual.capitalize(), color))
             self.tabla.setCellWidget(fila, 6, self._boton_ver_factura(cuenta))
 
-        # Calcular y mostrar saldo a favor del cliente (desde la primera cuenta por cobrar)
+        # Saldo a favor del cliente = suma de saldo_disponible de sus notas de credito
+        # vigentes. Es la fuente real: cuentas_por_cobrar.saldo_favor la mantiene un
+        # trigger que necesita que el cliente tenga al menos una cuenta por cobrar, y
+        # un cliente sin facturas (pago que queda todo como saldo a favor) no tiene.
         saldo_favor = Decimal("0.00")
         if self.cliente:
             try:
-                primera_cuenta = (
-                    self.session.query(CuentaPorCobrar)
-                    .join(
-                        FacturaVenta,
-                        FacturaVenta.id_factura == CuentaPorCobrar.id_factura,
+                from app.db.models import NotaCreditoCliente
+
+                saldo_favor = (
+                    self.session.query(func.coalesce(func.sum(NotaCreditoCliente.saldo_disponible), 0))
+                    .filter(
+                        NotaCreditoCliente.id_cliente == self.cliente.id_cliente,
+                        NotaCreditoCliente.es_bcv == 0,
+                        NotaCreditoCliente.estado == "disponible",
                     )
-                    .filter(FacturaVenta.id_cliente_factura == self.cliente.id_cliente)
-                    .first()
+                    .scalar()
                 )
-                if primera_cuenta:
-                    saldo_favor = getattr(primera_cuenta, "saldo_favor", Decimal("0.00"))
-                    if saldo_favor is None:
-                        saldo_favor = Decimal("0.00")
+                saldo_favor = saldo_favor if isinstance(saldo_favor, Decimal) else Decimal("0.00")
             except Exception:
                 saldo_favor = Decimal("0.00")
 
@@ -1362,6 +1472,7 @@ class DetalleClienteDialog(VerFacturaDesdeFilaMixin, MixinPermisos, MixinPaginac
                 MessageBox.information(self, "Cobro registrado", "El cobro se registró con éxito.")
                 # Recargar la tabla de detalle
                 self._recargar_cuentas()
+                self._mostrar_historial_cliente()
         except PermisoDenegadoError:
             MessageBox.warning(self, "Sin permiso", "No tienes permiso para aplicar cobros.")
         except ValueError as e:
@@ -1386,6 +1497,20 @@ class DetalleClienteDialog(VerFacturaDesdeFilaMixin, MixinPermisos, MixinPaginac
         except Exception:
             logger.exception("Fallo al recargar cuentas del cliente")
 
+    def _mostrar_historial_cliente(self) -> None:
+        """Tras un cobro/abono exitoso muestra el historial del cliente directo en la
+        vista Estado de cuenta, para ver el pago ya reflejado en la relacion."""
+        if self.cliente is None:
+            return
+        HistorialClienteWindow(
+            self.session_factory,
+            self.cliente.id_cliente,
+            self.cliente,
+            id_usuario=self.id_usuario,
+            parent=self,
+            vista_inicial=VISTA_ESTADO_CUENTA,
+        ).exec()
+
     def _aplicar_abono_general(self) -> None:
         """Abre el diálogo de abono general para el cliente."""
         if not self._exigir_permiso("crear", "No tienes permiso para registrar cobros."):
@@ -1403,6 +1528,7 @@ class DetalleClienteDialog(VerFacturaDesdeFilaMixin, MixinPermisos, MixinPaginac
                 MessageBox.information(self, "Abono aplicado", "El abono general se aplicó con éxito.")
                 # Recargar la tabla de detalle
                 self._recargar_cuentas()
+                self._mostrar_historial_cliente()
         except PermisoDenegadoError:
             MessageBox.warning(self, "Sin permiso", "No tienes permiso para aplicar abonos.")
         except Exception:
@@ -1444,7 +1570,10 @@ def _tarea_detalle_cliente(session, session_factory, id_cliente: int, id_usuario
 
 
 def estado_general_cliente(cuentas: list) -> str:
-    """Estado general de un cliente segun sus cuentas por cobrar: vencida > pendiente > parcial > pagada."""
+    """Estado general de un cliente segun sus cuentas por cobrar: vencida > pendiente > parcial > pagada. Sin cuentas
+    esta en el listado solo por su saldo a favor."""
+    if not cuentas:
+        return "a favor"
     hoy = date.today()
     tiene_vencida = False
     tiene_pendiente = False
@@ -1622,6 +1751,15 @@ class CuentasPorCobrarPanel(CargaAsincronaMixin, ExportacionCompletaMixin, Mixin
             " padding: 3px 10px;"
         )
 
+        # Saldo a favor TOTAL de todos los clientes filtrados (suma de sus notas de
+        # credito vigentes), junto a la deuda total.
+        self.lbl_saldo_favor = QLabel("Saldo a favor: $0.00")
+        self.lbl_saldo_favor.setStyleSheet(
+            f"color: {COLOR_PRIMARY}; font-size: 13px; font-weight: bold;"
+            f" background-color: {COLOR_TABLE_HEADER}; border-radius: 10px;"
+            " padding: 3px 10px;"
+        )
+
         # Tasa paralelo vigente -- mismo patron informativo que factura_form_dialog.py: se
         # oculta si el usuario no tiene 'tasas'/'ver' o no hay ninguna tasa registrada,
         # nunca bloquea el panel. Da contexto a los montos en Bs que se agregan a la
@@ -1637,6 +1775,7 @@ class CuentasPorCobrarPanel(CargaAsincronaMixin, ExportacionCompletaMixin, Mixin
         h.addWidget(lbl)
         h.addWidget(self.lbl_total)
         h.addWidget(self.lbl_saldo_total)
+        h.addWidget(self.lbl_saldo_favor)
         h.addWidget(self.lbl_tasa)
         h.addStretch()
         return w
@@ -1738,8 +1877,19 @@ class CuentasPorCobrarPanel(CargaAsincronaMixin, ExportacionCompletaMixin, Mixin
         btn_cobrar.setStyleSheet(BUTTON_SECONDARY_QSS)
         btn_cobrar.clicked.connect(self.cobrar_seleccionada)
 
+        # Abono a cualquier cliente aunque no tenga facturas pendientes: el pago queda
+        # como saldo a favor (nota de credito) -- el listado solo muestra clientes con
+        # deuda o saldo a favor, asi que el cliente se elige en un dialogo aparte.
+        btn_abono_cliente = QPushButton("Abono a Cliente")
+        btn_abono_cliente.setIcon(qta.icon("fa5s.hand-holding-usd", color=COLOR_TEXT_DARK))
+        btn_abono_cliente.setObjectName("BtnPrimary")
+        btn_abono_cliente.setFixedHeight(34)
+        btn_abono_cliente.setAutoDefault(False)
+        btn_abono_cliente.clicked.connect(self._abono_a_cliente)
+
         h.addWidget(self.paginacion)
         h.addStretch()
+        h.addWidget(btn_abono_cliente)
         h.addWidget(btn_cobrar)
         return w
 
@@ -1875,7 +2025,19 @@ class CuentasPorCobrarPanel(CargaAsincronaMixin, ExportacionCompletaMixin, Mixin
         self.paginacion.actualizar_desde(resultado)
 
         self.lbl_total.setText(f"{total} cliente{'s' if total != 1 else ''} con deuda")
-        self.lbl_saldo_total.setText(f"${_as_decimal(saldo_total):,.2f}")
+        # El rotulo suma el saldo de TODAS las paginas filtradas (lo calcula el servicio
+        # sobre clientes_lista completo); el acumulado por pagina queda de respaldo por
+        # si un resultado mockeado no trae la clave.
+        saldo_total_general = resultado.get("saldo_total_general")
+        if saldo_total_general is None:
+            saldo_total_general = saldo_total
+        self.lbl_saldo_total.setText(f"${_as_decimal(saldo_total_general):,.2f}")
+        saldo_favor_general = _as_decimal(resultado.get("saldo_favor_general", Decimal("0.00")))
+        clientes_favor = int(resultado.get("clientes_con_saldo_favor") or 0)
+        texto_favor = f"Saldo a favor: ${float(saldo_favor_general):,.2f}"
+        if clientes_favor:
+            texto_favor += f" ({clientes_favor} cliente{'s' if clientes_favor != 1 else ''})"
+        self.lbl_saldo_favor.setText(texto_favor)
 
     def _determinar_estado_cliente(self, cuentas: list) -> str:
         """Determina el estado general de un cliente basado en sus cuentas por cobrar."""
@@ -1925,7 +2087,12 @@ class CuentasPorCobrarPanel(CargaAsincronaMixin, ExportacionCompletaMixin, Mixin
         try:
             cuentas = datos["cuentas"]
             if not cuentas:
-                MessageBox.information(self, "Sin detalle", "Este cliente no tiene cuentas por cobrar.")
+                MessageBox.information(
+                    self,
+                    "Sin detalle",
+                    "Este cliente no tiene cuentas por cobrar. Si tiene saldo a favor, en el historial del cliente "
+                    "(panel de Clientes) está cada nota con su fecha y origen.",
+                )
                 return
 
             dialog = DetalleClienteDialog(
@@ -1954,6 +2121,37 @@ class CuentasPorCobrarPanel(CargaAsincronaMixin, ExportacionCompletaMixin, Mixin
         if id_cliente is None:
             return
         self._mostrar_detalle_cliente(id_cliente)
+
+    def _abono_a_cliente(self) -> None:
+        """Abono a cualquier cliente, tenga o no facturas pendientes: si no debe nada,
+        el pago completo queda como saldo a favor (nota de credito). El listado solo
+        muestra clientes con deuda o saldo a favor, asi que el cliente se elige en un
+        dialogo de busqueda aparte."""
+        if not tiene_permiso(self.session_factory, self.usuario.id_usuario, "pagos", "crear"):
+            MessageBox.warning(self, "Sin permiso", "No tienes permiso para registrar cobros.")
+            return
+        dialogo = SeleccionarClienteDialog(self.session_factory, self.usuario.id_usuario, parent=self)
+        if not dialogo.exec() or dialogo.cliente_seleccionado is None:
+            return
+        sesion = sesion_para_dialogo(self.session_factory)
+        try:
+            abono = AbonoGeneralDialog(
+                sesion,
+                dialogo.cliente_seleccionado,
+                self.usuario.id_usuario,
+                tasa_bcv=self._tasa_paralelo,
+                parent=self,
+            )
+            if abono.exec() and abono.abono_aplicado is not None:
+                MessageBox.information(self, "Abono aplicado", "El abono se aplicó con éxito.")
+                self.cargar_cuentas()
+        except PermisoDenegadoError:
+            MessageBox.warning(self, "Sin permiso", "No tienes permiso para aplicar abonos.")
+        except Exception:
+            logger.exception("Fallo al aplicar abono a cliente sin deuda")
+            MessageBox.critical(self, "Error", "No se pudo aplicar el abono.")
+        finally:
+            sesion.close()
 
     # ── Exportación ───────────────────────────────────────────────────────
 

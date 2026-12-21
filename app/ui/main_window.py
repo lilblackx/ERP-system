@@ -14,14 +14,16 @@ que se accede a cada módulo para minimizar el tiempo de arranque.
 
 import logging
 
-from PySide6.QtCore import QEvent, QTimer
+from PySide6.QtCore import QEvent, QSignalBlocker, QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
+    QComboBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
-    QMessageBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -48,12 +50,14 @@ from app.ui.comisiones_panel import ComisionesPanel
 from app.ui.compras import ComprasView
 from app.ui.config_licencia_panel import color_estado
 from app.ui.configuracion_panel import ConfiguracionPanel
+from app.ui.confirmacion import Resumen, confirmar_operacion
 from app.ui.cuentas_bancarias_panel import CuentasBancariasPanel
 from app.ui.cuentas_por_cobrar_bcv_panel import CuentasPorCobrarBCVPanel
 from app.ui.cuentas_por_cobrar_panel import CuentasPorCobrarPanel
 from app.ui.cuentas_por_pagar_panel import CuentasPorPagarPanel
 from app.ui.dashboard_panel import DashboardPanel
 from app.ui.facturacion_panel import FacturacionPanel
+from app.ui.filtros_iniciales import recordar_filtros_iniciales, restaurar_filtros_iniciales
 from app.ui.inventario_panel import InventarioPanel
 from app.ui.message_box import MessageBox
 from app.ui.novedades_dialog import NovedadesDialog
@@ -445,9 +449,37 @@ class MainWindow(QMainWindow):
     # ── Conmutador de vistas ─────────────────────────────────────────────
 
     def _ir_a_modulo(self, clave: str) -> None:
+        self._limpiar_panel_actual()
         panel = self._obtener_o_crear_panel(clave)
         self.stack.setCurrentWidget(panel)
         self.topbar.actualizar_modulo(clave)
+
+    def _limpiar_panel_actual(self) -> None:
+        """Al salir de un modulo se limpian sus campos y filtros (busqueda, combos de
+        filtro, checks, fechas) para que la proxima visita arranque sin filtros. Los
+        paneles se cachean en el QStackedWidget, asi que sin esto los filtros quedaban
+        puestos de la visita anterior. Las senales se bloquean para no disparar una
+        recarga por cada widget tocado -- el showEvent del panel ya recarga al entrar.
+        Fechas y checks vuelven a su valor inicial (ver filtros_iniciales.py), no a uno
+        fijo: hay rangos "desde hace 30 dias" y checks que vienen marcados."""
+        panel = self.stack.currentWidget()
+        if panel is None or getattr(panel, "_no_limpiar_al_salir", False):
+            return
+        for widget in panel.findChildren(QLineEdit):
+            # El texto de un QDateEdit o QSpinBox es un QLineEdit interno: vaciarlo lo deja en blanco.
+            if isinstance(widget.parent(), QAbstractSpinBox):
+                continue
+            with QSignalBlocker(widget):
+                widget.clear()
+        for widget in panel.findChildren(QComboBox):
+            if widget.count():
+                with QSignalBlocker(widget):
+                    widget.setCurrentIndex(0)
+        restaurar_filtros_iniciales(panel)
+        # La paginacion vuelve a la primera pagina (reiniciar() no emite: no recarga).
+        paginacion = getattr(panel, "paginacion", None)
+        if paginacion is not None and hasattr(paginacion, "reiniciar"):
+            paginacion.reiniciar()
 
     def _abrir_desde_topbar(self, clave: str, texto_busqueda: str) -> None:
         """Destino elegido en la búsqueda global o en la campana: navega al módulo y, si
@@ -517,6 +549,8 @@ class MainWindow(QMainWindow):
             if isinstance(panel, ConfiguracionPanel):
                 panel.licencia_panel.estado_cambiado.connect(self._refrescar_banner_licencia)
 
+            recordar_filtros_iniciales(panel)
+
             self._paneles[clave] = panel
             self.stack.addWidget(panel)
 
@@ -557,8 +591,10 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def _confirmar_cerrar_sesion(self) -> None:
-        respuesta = MessageBox.question(self, "Cerrar sesión", "¿Cerrar la sesión actual?")
-        if respuesta == QMessageBox.StandardButton.Yes:
+        if confirmar_operacion(
+            self,
+            Resumen("Cerrar sesión", "Cerrar sesión", icono="fa5s.sign-out-alt", mensaje="¿Cerrar la sesión actual?"),
+        ):
             # Cerrar esta ventana hace que app.exec() retorne en app/main.py (es la unica
             # ventana top-level abierta) -- el bucle de main() vuelve a mostrar LoginWindow,
             # mismo mecanismo que ya dispara el boton "X" de la ventana.

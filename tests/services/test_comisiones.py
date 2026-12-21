@@ -17,10 +17,10 @@ from app.db.models import (
 from app.services.comisiones import ComisionService, PagoComisionService
 from app.services.pagos import PagoService
 from app.services.permisos import PermisoDenegadoError
-from app.services.tesoreria import CajaService
 from app.services.ventas import VentaService
 from tests.factories import (
     crear_caja,
+    crear_caja_abierta,
     crear_cliente,
     crear_cuenta_bancaria,
     crear_precio_producto,
@@ -33,11 +33,7 @@ from tests.factories import (
 
 def _caja_abierta(session, saldo=Decimal("100000.00")):
     """Pagar comisiones en efectivo exige caja con turno abierto y saldo suficiente."""
-    caja = crear_caja(session)
-    CajaService.abrir_caja(
-        session, caja.id_caja, id_usuario=crear_usuario_admin(session).id_usuario, saldo_apertura=saldo
-    )
-    return caja
+    return crear_caja_abierta(session, saldo_apertura=saldo, id_usuario=crear_usuario_admin(session).id_usuario)
 
 
 def _crear_comisiones_liberadas(session, vendedor, admin, cantidades_precios: list[tuple[Decimal, Decimal, Decimal]]):
@@ -795,3 +791,23 @@ def test_unidad_vendida_sobre_su_precio_si_genera_comision(db_session):
 
     comision = db_session.query(ComisionFactura).filter_by(id_vendedor=vendedor.id_vendedor).one()
     assert comision.monto_comision == Decimal("3.00")
+
+
+@pytest.mark.parametrize("metodo", ["zelle", "binance"])
+def test_pagar_comisiones_desde_cuenta_en_dolares(db_session, metodo):
+    admin = crear_usuario_admin(db_session)
+    vendedor = crear_vendedor(db_session)
+    _crear_comisiones_liberadas(db_session, vendedor, admin, [(Decimal("1.00"), Decimal("2.00"), Decimal("1"))])
+    cuenta = crear_cuenta_bancaria(db_session, saldo_total_banco=Decimal("500.00"), moneda="USD")
+
+    pago = PagoComisionService.pagar_comisiones_vendedor(
+        db_session,
+        id_vendedor=vendedor.id_vendedor,
+        metodo_pago=metodo,
+        id_cuenta_bancaria=cuenta.id_cuenta,
+        id_usuario=admin.id_usuario,
+    )
+
+    assert pago.monto == Decimal("1.00")
+    db_session.refresh(cuenta)
+    assert cuenta.saldo_total_banco == Decimal("499.00")

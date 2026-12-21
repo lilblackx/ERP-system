@@ -49,7 +49,18 @@ class SesionResiliente(Session):
     Si la consulta que falla es una lectura y la transaccion no tiene nada que perder (ninguna escritura ya enviada ni
     cambios pendientes en la sesion), se hace rollback -- que descarta la conexion muerta -- y se repite UNA vez con una
     conexion nueva. Con escrituras de por medio no se repite aqui: la transaccion entera se perdio en el servidor y el
-    error sube a quien envuelve la operacion (`reintentar_en_deadlock(..., session=...)`)."""
+    error sube a quien envuelve la operacion (`reintentar_en_deadlock(..., session=...)`).
+
+    Cerrarla tras un corte tampoco falla: el servidor ya descarto la transaccion, y los `finally` que la cierran
+    tienen que seguir (si no, queda bloqueado el boton que abrio la ventana)."""
+
+    def close(self) -> None:
+        try:
+            super().close()
+        except (DBAPIError, PyodbcError) as exc:
+            if not es_conexion_perdida(exc):
+                raise
+            logger.warning("Conexion con la base perdida al cerrar la sesion (%s)", exc)
 
     def execute(self, statement, *args, **kwargs):
         try:

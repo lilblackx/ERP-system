@@ -33,6 +33,7 @@ from app.services.pagos import PagoService
 from app.services.permisos import PermisoDenegadoError
 from app.services.tesoreria import BancoService, CajaService
 from app.ui.animaciones import liberar_boton, ocupar_boton
+from app.ui.confirmacion import CambioDeSaldo, Resumen, confirmar_operacion, monto_usd
 from app.ui.message_box import MessageBox
 from app.ui.numeric_inputs import NumericFieldType, NumericLineEdit, _as_decimal
 from app.ui.pantalla import ajustar_tamano, hacer_desplazable
@@ -254,6 +255,25 @@ class AplicarNotaCreditoProveedorDialog(QDialog):
         cuenta = self.cuenta_combo.currentData()
         if cuenta is None:
             return
+        monto = self.monto_input.get_value() or 0
+        compra = cuenta.compra.numero_compra if cuenta.compra else f"Cuenta {cuenta.id_cuenta}"
+        disponible = _as_decimal(self.nota.saldo_disponible)
+        if not confirmar_operacion(
+            self,
+            Resumen(
+                "Confirmar aplicación de nota de crédito",
+                "Aplicar nota",
+                subtitulo=f"{_nombre_proveedor(self.nota)} · {compra}",
+                icono="fa5s.file-invoice-dollar",
+                saldo=CambioDeSaldo("Deuda de la compra", cuenta.saldo_pendiente, "Nota aplicada", monto),
+                datos=[
+                    ("Disponible en la nota", monto_usd(disponible)),
+                    ("Quedará en la nota", monto_usd(max(disponible - monto, 0))),
+                ],
+                aviso="Una vez aplicada, no se puede deshacer desde el sistema.",
+            ),
+        ):
+            return
         ocupar_boton(self.btn_aplicar)
         try:
             NotaCreditoService.aplicar_nota_credito_proveedor(
@@ -391,6 +411,23 @@ class ReembolsoNotaCreditoProveedorDialog(QDialog):
         if destino is None:
             return
         tipo_destino, id_destino = destino
+        if not confirmar_operacion(
+            self,
+            Resumen(
+                "Confirmar reembolso del proveedor",
+                "Registrar reembolso",
+                subtitulo=_nombre_proveedor(self.nota),
+                icono="fa5s.undo",
+                monto=("Monto recibido", monto_usd(self.monto_input.get_value())),
+                datos=[
+                    ("Cómo devolvió el dinero", self.metodo_combo.currentText()),
+                    ("Entra en", self.destino_combo.currentText()),
+                    ("Referencia", self.referencia_input.text().strip() if tipo_destino == "banco" else None),
+                ],
+                aviso="Una vez registrado, el reembolso no se puede anular desde el sistema.",
+            ),
+        ):
+            return
         ocupar_boton(self.btn_registrar)
         try:
             NotaCreditoService.reembolsar_nota_credito_proveedor(

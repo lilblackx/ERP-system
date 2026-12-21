@@ -1,12 +1,16 @@
 @echo off
-REM Levanta la app: contenedor de SQL Server (WSL/Docker), migraciones pendientes y la UI.
-REM Requiere que keep_wsl_running.bat este corriendo en otra ventana (ancla de WSL).
+REM Levanta la app: contenedor de SQL Server (Docker Desktop), migraciones pendientes y la UI.
 cd /d "%~dp0"
-
-set "PROJECT_WSL_PATH=/mnt/c/Users/Luis F/Documents/Desarrollo/distribuidora dj"
+set "PATH=%ProgramFiles%\Docker\Docker\resources\bin;%PATH%"
 
 echo Levantando SQL Server...
-wsl bash -c "cd '%PROJECT_WSL_PATH%' && docker compose up -d"
+docker desktop start
+docker compose up -d --wait
+if errorlevel 1 (
+    echo No se pudo levantar SQL Server, no se abre la app.
+    pause
+    exit /b 1
+)
 
 echo Aplicando migraciones pendientes...
 ".venv\Scripts\python.exe" -m app.db.migrar

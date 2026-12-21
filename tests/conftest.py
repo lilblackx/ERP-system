@@ -14,6 +14,7 @@ TEST_DB_NAME para no chocar con la base de datos real
 
 import os
 import re
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -71,6 +72,9 @@ TABLES_DELETE_ORDER = [
     "conciliaciones_partida",
     "cuentas_por_pagar_otros",
     "cuentas_por_cobrar_otros",
+    "aplicaciones_nota_credito_cliente",
+    "aplicaciones_nota_credito_proveedor",
+    "devoluciones_nota_credito",
     "notas_credito_clientes",
     "notas_credito_proveedores",
     "pagos_cobros",
@@ -112,6 +116,33 @@ TABLES_DELETE_ORDER = [
     "usuarios",
     "roles",
 ]
+
+
+def matar_sesiones_y_borrar_login(cur, login: str, intentos: int = 20, pausa: float = 0.5) -> None:
+    """Borra un login de prueba aunque le queden sesiones abiertas (p. ej. en el pool de ODBC).
+
+    KILL es asincrono: la sesion sigue listada en sys.dm_exec_sessions un instante (estado KILLED/rollback) y
+    un DROP LOGIN inmediato falla con "Could not drop login ... as the user is currently logged in" -- era el
+    error de teardown, intermitente en CI. Por eso se repite: matar, esperar a que ya no quede ninguna sesion y
+    solo entonces borrar, reintentando si entre medias el pool abrio otra."""
+    ultimo_error: Exception | None = None
+    for _ in range(intentos):
+        sesiones = [
+            r[0] for r in cur.execute("SELECT session_id FROM sys.dm_exec_sessions WHERE login_name = ?", login)
+        ]
+        for id_sesion in sesiones:
+            try:
+                cur.execute(f"KILL {int(id_sesion)}")
+            except pyodbc.Error:
+                pass  # la sesion ya murio entre el SELECT y el KILL: es lo que se queria
+        if not sesiones:
+            try:
+                cur.execute(f"IF SUSER_ID(N'{login}') IS NOT NULL DROP LOGIN [{login}]")
+                return
+            except pyodbc.Error as error:
+                ultimo_error = error
+        time.sleep(pausa)
+    raise AssertionError(f"No se pudo borrar el login de prueba {login!r} tras {intentos} intentos") from ultimo_error
 
 
 def _odbc_connect_str(database: str) -> str:
@@ -165,6 +196,21 @@ def _run_schema_script() -> None:
                 cursor.execute(batch)
     finally:
         conn.close()
+
+
+@pytest.fixture(autouse=True)
+def _sin_http_real(monkeypatch):
+    """Ningun test debe golpear la red. Un QThread de fondo (HttpWorker de geo_http)
+    haciendo urllib.request.urlopen real provoco un segfault dentro de shiboken que
+    tumbo un worker de xdist y congelo la suite en CI. Los tests que necesitan simular
+    HTTP parchean urlopen ellos mismos (ver tests/ui/test_geo_http.py) -- ese patch
+    interno sigue funcionando porque se aplica encima de este."""
+    import urllib.request
+
+    def _bloqueado(*_args, **_kwargs):
+        raise OSError("Acceso a red deshabilitado durante los tests")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _bloqueado)
 
 
 @pytest.fixture(autouse=True)

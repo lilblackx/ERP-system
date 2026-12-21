@@ -247,6 +247,8 @@ class ColaCorreo(Base):
 
 class Auditoria(Base):
     __tablename__ = "auditoria"
+    # Tiene trigger de version (migrations/0111): SQL Server no admite OUTPUT sin INTO.
+    __table_args__ = {"implicit_returning": False}
 
     id_auditoria: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     id_usuario: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
@@ -452,6 +454,15 @@ class FacturaVenta(Base):
     dias_credito_aplicados: Mapped[int | None] = mapped_column(Integer)
     motivo_dias_credito: Mapped[str | None] = mapped_column(String(255))
     autorizado_por_dias_credito: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
+    # Venta a credito con el cliente ya moroso (>=1 factura vencida con saldo): exige
+    # autorizacion de supervisor con permiso 'facturas_vencidas'/'crear' -- ver
+    # migrations/0116_facturas_vencidas_autorizacion.sql y VentaService.emitir_factura().
+    motivo_facturas_vencidas: Mapped[str | None] = mapped_column(String(255))
+    autorizado_por_facturas_vencidas: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
+    # Snapshot JSON de las lineas al anular (ver migrations/0118): anular_factura()
+    # borra factura_detalle para reponer stock, y obtener_factura() reconstruye el
+    # detalle informativo desde aqui.
+    detalle_anulado: Mapped[str | None] = mapped_column(Text)
     modificado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
     # Vuelto (cambio) de una factura de contado cuando las formas de pago exceden
     # total_a_cobrar -- el excedente siempre se entrega al cliente (no hay "saldo a
@@ -480,6 +491,7 @@ class FacturaVenta(Base):
     modificador = relationship("Usuario", foreign_keys=[modificado_por])
     autorizador_descuento = relationship("Usuario", foreign_keys=[autorizado_por_descuento])
     autorizador_dias_credito = relationship("Usuario", foreign_keys=[autorizado_por_dias_credito])
+    autorizador_facturas_vencidas = relationship("Usuario", foreign_keys=[autorizado_por_facturas_vencidas])
     autorizador_vuelto = relationship("Usuario", foreign_keys=[autorizado_por_vuelto])
 
 
@@ -647,6 +659,8 @@ class CompraDetalle(Base):
 
 class CompraOC(Base):
     __tablename__ = "compra_oc"
+    # Tiene trigger de correlativo (migrations/0107): SQL Server no admite OUTPUT sin INTO.
+    __table_args__ = {"implicit_returning": False}
 
     id_oc: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     id_proveedor: Mapped[int] = mapped_column(BigInteger, ForeignKey("proveedores.id_proveedor"), nullable=False)
@@ -677,6 +691,8 @@ class CompraOC(Base):
 
 class CompraOCDetalle(Base):
     __tablename__ = "compra_oc_detalle"
+    # Tiene trigger de version en INSERT (migrations/0111): SQL Server no admite OUTPUT sin INTO.
+    __table_args__ = {"implicit_returning": False}
 
     id_detalle: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     id_oc: Mapped[int] = mapped_column(BigInteger, ForeignKey("compra_oc.id_oc"), nullable=False)
@@ -729,6 +745,8 @@ class CompraOCEnmienda(Base):
 
 class NotaRecepcion(Base):
     __tablename__ = "nota_recepcion"
+    # Tiene trigger de correlativo (migrations/0107): SQL Server no admite OUTPUT sin INTO.
+    __table_args__ = {"implicit_returning": False}
 
     id_nr: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     id_oc: Mapped[int] = mapped_column(BigInteger, ForeignKey("compra_oc.id_oc"), nullable=False)
@@ -767,6 +785,8 @@ class NotaRecepcionDetalle(Base):
 
 class NotaDevolucion(Base):
     __tablename__ = "nota_devolucion"
+    # Tiene trigger de correlativo (migrations/0107): SQL Server no admite OUTPUT sin INTO.
+    __table_args__ = {"implicit_returning": False}
 
     id_devolucion: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     id_nr: Mapped[int] = mapped_column(BigInteger, ForeignKey("nota_recepcion.id_nr"), nullable=False)
@@ -876,6 +896,8 @@ class CuentaPorPagar(Base):
 
 class CuentaPorCobrarOtro(Base):
     __tablename__ = "cuentas_por_cobrar_otros"
+    # Tiene trigger de version (migrations/0111): SQL Server no admite OUTPUT sin INTO.
+    __table_args__ = {"implicit_returning": False}
 
     id_cuenta: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     monto_total: Mapped[decimal.Decimal] = mapped_column(Numeric(18, 2), nullable=False)
@@ -897,6 +919,8 @@ class ConciliacionPartida(Base):
     no mueve caja/banco: el dinero ya entro con la transferencia (migrations/0090)."""
 
     __tablename__ = "conciliaciones_partida"
+    # Tiene trigger de version (migrations/0111): SQL Server no admite OUTPUT sin INTO.
+    __table_args__ = {"implicit_returning": False}
 
     id_conciliacion: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     id_partida: Mapped[int] = mapped_column(BigInteger, ForeignKey("cuentas_por_pagar_otros.id_cuenta"), nullable=False)
@@ -920,6 +944,8 @@ class CuentaPorPagarOtro(Base):
     """
 
     __tablename__ = "cuentas_por_pagar_otros"
+    # Tiene trigger de version (migrations/0111): SQL Server no admite OUTPUT sin INTO.
+    __table_args__ = {"implicit_returning": False}
 
     id_cuenta: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     id_cuenta_bancaria: Mapped[int] = mapped_column(
@@ -970,12 +996,77 @@ class NotaCreditoCliente(Base):
     saldo_disponible: Mapped[decimal.Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     motivo: Mapped[str | None] = mapped_column(String(255))
     estado: Mapped[str] = mapped_column(String(15), server_default="disponible")
+    # Fecha_pago compartida por los pagos_cobros del abono que dejo esta nota como
+    # excedente (migrations/0105): el estado de cuenta la suma a la fila del abono
+    # para mostrar el pago exacto. NULL en notas de anulacion/otros origenes.
+    fecha_pago_origen: Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    # La bolsa a la que pertenece (migrations/0115): el saldo BCV solo paga facturas BCV y el normal solo normales.
+    es_bcv: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     creado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
     fecha_creacion: Mapped[datetime.datetime] = mapped_column(DateTime, server_default=func.getdate())
 
     cliente = relationship("Cliente")
     factura_origen = relationship("FacturaVenta")
     creador = relationship("Usuario")
+
+
+class AplicacionNotaCreditoCliente(Base):
+    """Cada vez que una nota de credito se aplica a una factura del cliente (migrations/0100). Aplicar una nota baja
+    el saldo de la cuenta por cobrar sin crear un pago, y esta fila es la constancia: nota, cuenta destino, monto,
+    fecha y quien. Se escribe en la misma transaccion que baja el saldo. El estado de cuenta del reporte y el
+    historial del cliente leen de aqui (antes parseaban un evento de Auditoria)."""
+
+    __tablename__ = "aplicaciones_nota_credito_cliente"
+    # Tiene trigger de auditoria (migrations/0100): SQL Server no admite OUTPUT sin INTO sobre una tabla con triggers.
+    __table_args__ = {"implicit_returning": False}
+
+    id_aplicacion: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id_nota_credito: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("notas_credito_clientes.id_nota_credito"), nullable=False
+    )
+    id_cuenta_por_cobrar: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("cuentas_por_cobrar.id_cuenta_por_cobrar"), nullable=False
+    )
+    monto: Mapped[decimal.Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    fecha_aplicacion: Mapped[datetime.datetime] = mapped_column(DateTime, server_default=func.getdate())
+    aplicado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
+    # migrations/0112: si bajo la deuda de una factura BCV, de que cuenta BCV. NULL = de la cuenta normal.
+    id_cuenta_por_cobrar_bcv: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("cuentas_por_cobrar_bcv.id_cuenta_por_cobrar"), nullable=True
+    )
+    # migrations/0109: aplicada sola al facturar a credito, o a mano.
+    automatica: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # Anulada la factura, el monto vuelve a la misma nota y la fila queda como constancia: ya no cuenta en los saldos.
+    fecha_reversion: Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    revertida_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
+
+    nota = relationship("NotaCreditoCliente")
+    cuenta_por_cobrar = relationship("CuentaPorCobrar")
+
+
+class DevolucionNotaCredito(Base):
+    """Cada devolucion en efectivo/banco del saldo a favor de una nota de credito de
+    cliente (NotaCreditoService.devolver_nota_credito_cliente, migrations/0106).
+    Es un egreso real de dinero -- a diferencia de aplicar_nota_credito_cliente, que
+    es una transferencia contable interna -- y esta fila es su constancia en la misma
+    transaccion que baja saldo_disponible y registra el egreso en caja/banco. El
+    estado de cuenta del reporte la muestra como un cargo (salida) del cliente."""
+
+    __tablename__ = "devoluciones_nota_credito"
+    # Tiene trigger de auditoria (migrations/0106): SQL Server no admite OUTPUT sin INTO.
+    __table_args__ = {"implicit_returning": False}
+
+    id_devolucion: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id_nota_credito: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("notas_credito_clientes.id_nota_credito"), nullable=False
+    )
+    monto: Mapped[decimal.Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    metodo_devolucion: Mapped[str | None] = mapped_column(String(20))
+    fecha_devolucion: Mapped[datetime.datetime] = mapped_column(DateTime, server_default=func.getdate())
+    devuelto_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
+    autorizado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
+
+    nota = relationship("NotaCreditoCliente")
 
 
 class NotaCreditoProveedor(Base):
@@ -998,6 +1089,34 @@ class NotaCreditoProveedor(Base):
     proveedor = relationship("Proveedor")
     compra_origen = relationship("Compra")
     creador = relationship("Usuario")
+
+
+class AplicacionNotaCreditoProveedor(Base):
+    """Cada vez que una nota de credito de proveedor se aplica a una cuenta por pagar (migrations/0101): espejo de
+    AplicacionNotaCreditoCliente. Aplicar una nota baja el saldo de la cuenta por pagar sin crear un pago, y esta fila
+    es la constancia, escrita en la misma transaccion que baja el saldo. El estado de cuenta de proveedor y la
+    antiguedad de cuentas por pagar leen de aqui."""
+
+    __tablename__ = "aplicaciones_nota_credito_proveedor"
+    # Tiene trigger de auditoria (migrations/0101): SQL Server no admite OUTPUT sin INTO sobre una tabla con triggers.
+    __table_args__ = {"implicit_returning": False}
+
+    id_aplicacion: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id_nota_credito: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("notas_credito_proveedores.id_nota_credito"), nullable=False
+    )
+    id_cuenta_por_pagar: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("cuentas_por_pagar.id_cuenta"), nullable=False
+    )
+    monto: Mapped[decimal.Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    fecha_aplicacion: Mapped[datetime.datetime] = mapped_column(DateTime, server_default=func.getdate())
+    aplicado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
+    # migrations/0110: anulada la compra, el monto vuelve a la nota y la fila queda como constancia.
+    fecha_reversion: Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    revertida_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
+
+    nota = relationship("NotaCreditoProveedor")
+    cuenta_por_pagar = relationship("CuentaPorPagar")
 
 
 class Banco(Base):
@@ -1059,6 +1178,7 @@ class Caja(Base):
     fecha_cierre: Mapped[datetime.datetime | None] = mapped_column(DateTime)
     id_usuario: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
     modificado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
+    equipo: Mapped[str | None] = mapped_column(String(128))
 
     usuario = relationship("Usuario", foreign_keys=[id_usuario])
     modificador = relationship("Usuario", foreign_keys=[modificado_por])
@@ -1087,6 +1207,7 @@ class PagoCobro(Base):
     monto_bolivares: Mapped[decimal.Decimal | None] = mapped_column(Numeric(20, 2))
     tasa_cambio: Mapped[decimal.Decimal | None] = mapped_column(Numeric(18, 2))
     referencia: Mapped[str | None] = mapped_column(String(100))
+    descripcion: Mapped[str | None] = mapped_column(String(255))
     fecha_pago: Mapped[datetime.datetime] = mapped_column(DateTime, server_default=func.getdate())
     creado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
 
@@ -1123,6 +1244,7 @@ class PagoCobroBCV(Base):
     monto_bolivares: Mapped[decimal.Decimal | None] = mapped_column(Numeric(20, 2))
     tasa_cambio: Mapped[decimal.Decimal | None] = mapped_column(Numeric(18, 2))
     referencia: Mapped[str | None] = mapped_column(String(100))
+    descripcion: Mapped[str | None] = mapped_column(String(255))
     fecha_pago: Mapped[datetime.datetime] = mapped_column(DateTime, server_default=func.getdate())
     creado_por: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("usuarios.id_usuario"))
 

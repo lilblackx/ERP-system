@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSizePolicy,
     QSpacerItem,
@@ -34,6 +33,7 @@ from app.services.permisos import PermisoDenegadoError, RolService
 from app.services.usuarios import UsuarioService
 from app.services.vendedores import VendedorService
 from app.ui.carga_asincrona import CargaAsincronaMixin, sesion_para_dialogo
+from app.ui.confirmacion import confirmar_operacion, resumen_cambio_de_estado
 from app.ui.message_box import MessageBox
 from app.ui.permisos_ui import MixinPermisos
 from app.ui.roles_permisos_panel import RolesPermisosPanel
@@ -432,12 +432,7 @@ class UsuariosPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             estado_actual = usuario.estado or "ACTIVO"
             nuevo_estado = "INACTIVO" if estado_actual == "ACTIVO" else "ACTIVO"
 
-            respuesta = MessageBox.question(
-                self,
-                "Confirmar",
-                f"¿Cambiar el estado de '{usuario.nombre_usuario}' a {nuevo_estado}?",
-            )
-            if respuesta != QMessageBox.StandardButton.Yes:
+            if not confirmar_operacion(self, resumen_cambio_de_estado("usuario", usuario.nombre_usuario, nuevo_estado)):
                 return
 
             UsuarioService.cambiar_estado(session, id_usuario, nuevo_estado, realizado_por=self.usuario.id_usuario)

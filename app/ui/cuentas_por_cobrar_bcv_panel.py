@@ -25,11 +25,11 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from sqlalchemy import func
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, object_session
 
 from app.db.models import Cliente, CuentaPorCobrarBCV, FacturaVenta, Usuario
 from app.services.db_utils import reintentar_en_deadlock
+from app.services.empresa import EmpresaService
 from app.services.exportacion import exportar_excel, exportar_pdf
 from app.services.moneda_cuentas import (
     METODOS_EN_DOLARES,
@@ -38,21 +38,26 @@ from app.services.moneda_cuentas import (
     moneda_para_metodo,
     nombre_moneda,
 )
+from app.services.notas_credito import NotaCreditoService
 from app.services.pagos_bcv import PagoBCVService
 from app.services.permisos import PermisoDenegadoError
 from app.services.tasas import TasaService
 from app.services.tesoreria import BancoService, CajaService
 from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.carga_asincrona import CargaAsincronaMixin, sesion_para_dialogo
+from app.ui.confirmacion import CambioDeSaldo, Resumen, confirmar_operacion, monto_usd
 from app.ui.conversion_bolivares import ConversionBolivaresMixin
 from app.ui.factura_detalle_dialog import VerFacturaDesdeFilaMixin
 from app.ui.filtros_catalogo import llenar_combo_vendedores, tarea_vendedores_para_filtro
+from app.ui.historial_cliente_window import VISTA_ESTADO_CUENTA, HistorialClienteWindow
 from app.ui.message_box import MessageBox
 from app.ui.numeric_inputs import NumericFieldType, NumericLineEdit, _as_decimal
 from app.ui.paginacion import ControlPaginacion, MixinPaginacion
 from app.ui.pago_linea_dialog import METODOS_PAGO, METODOS_QUE_REQUIEREN_CAJA
 from app.ui.pantalla import ajustar_tamano, hacer_desplazable
-from app.ui.permisos_ui import MixinPermisos
+from app.ui.permisos_ui import MixinPermisos, tiene_permiso
+from app.ui.referencia_duplicada import advertir_referencia_duplicada
+from app.ui.seleccionar_cliente_dialog import SeleccionarClienteDialog
 from app.ui.styles import (
     ASTERISCO_REQUERIDO,
     COLOR_BORDER,
@@ -95,6 +100,7 @@ COLORES_ESTADO_CXC_BCV = {
     "parcial": COLOR_PRIMARY,
     "pagada": COLOR_SUCCESS,
     "vencida": COLOR_DANGER,
+    "a favor": COLOR_SUCCESS,
 }
 
 ESTADOS_FILTRO = [
@@ -330,6 +336,15 @@ class PagoCobroBCVDialog(ConversionBolivaresMixin, QDialog):
         layout.addWidget(lbl_ref)
         layout.addWidget(self.referencia_input)
 
+        lbl_desc = QLabel("Descripción")
+        lbl_desc.setProperty("class", "FormLabel")
+        self.descripcion_input = QLineEdit()
+        self.descripcion_input.setPlaceholderText("Opcional")
+        self.descripcion_input.setFixedHeight(32)
+        self.descripcion_input.setMaxLength(255)  # columna descripcion VARCHAR(255)
+        layout.addWidget(lbl_desc)
+        layout.addWidget(self.descripcion_input)
+
         root.addWidget(card, stretch=1)
 
         footer = QHBoxLayout()
@@ -541,9 +556,36 @@ class PagoCobroBCVDialog(ConversionBolivaresMixin, QDialog):
             # Siempre guardar el ID de la tasa si está seleccionada
             id_tasa = self._id_tasa_seleccionada
 
+        # Zelle y Binance se pagan en dolares: ahi no se muestra un equivalente en otra moneda.
+        equivalente = None
+        if monto_bolivares and metodo_pago not in METODOS_EN_DOLARES:
+            equivalente = f"{monto_bolivares:,.2f}"
+        factura = self.cuenta.factura
+        cliente = factura.cliente.nombre_razon_social if factura and factura.cliente else None
+        if not confirmar_operacion(
+            self,
+            Resumen(
+                "Confirmar cobro BCV",
+                "Registrar cobro",
+                subtitulo=" · ".join(filter(None, [cliente, factura.numero_factura if factura else None])),
+                icono="fa5s.hand-holding-usd",
+                saldo=CambioDeSaldo("Saldo de la factura", self.cuenta.saldo_pendiente, "Este cobro", monto or 0),
+                datos=[
+                    ("Método", self.metodo_combo.currentText()),
+                    ("Entra en", self.origen_combo.currentText()),
+                    ("Monto en moneda local", equivalente),
+                    ("Referencia", referencia),
+                ],
+                aviso="Una vez registrado, el cobro no se puede anular desde el sistema.",
+            ),
+        ):
+            return
+
         try:
             session = self.session_factory()
             try:
+                if referencia and not advertir_referencia_duplicada(self, session, referencia):
+                    return
                 reintentar_en_deadlock(
                     lambda: PagoBCVService.registrar_pago_cobro_bcv(
                         session=session,
@@ -560,6 +602,7 @@ class PagoCobroBCVDialog(ConversionBolivaresMixin, QDialog):
                         id_caja=id_caja,
                         id_tasa=id_tasa,
                         referencia=referencia,
+                        descripcion=self.descripcion_input.text().strip() or None,
                         id_usuario=self.id_usuario,
                     ),
                     session=session,
@@ -591,6 +634,16 @@ class SeleccionarCuentaBCVDialog(QDialog):
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
         self._build_ui()
         hacer_desplazable(self)
+
+    def _saldo_a_favor_del_cliente(self) -> Decimal:
+        cuenta = self.cuentas[0] if self.cuentas else None
+        sesion = object_session(cuenta) if cuenta is not None else None
+        if sesion is None or cuenta.factura is None:
+            return Decimal("0.00")
+        id_cliente = cuenta.factura.id_cliente_factura
+        return NotaCreditoService.saldos_a_favor_por_cliente(sesion, [id_cliente], es_bcv=True).get(
+            id_cliente, Decimal("0.00")
+        )
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -624,6 +677,10 @@ class SeleccionarCuentaBCVDialog(QDialog):
         self.tabla.setStyleSheet(TABLE_QSS)
         self.tabla.verticalHeader().setDefaultSectionSize(40)
 
+        # El saldo a favor es del cliente (no de cada factura) y sale de sus notas: la columna de la cuenta BCV no la
+        # escribe nadie y aqui se mostraba siempre $0.
+        saldo_favor_cliente = self._saldo_a_favor_del_cliente()
+
         for cuenta in self.cuentas:
             fila = self.tabla.rowCount()
             self.tabla.insertRow(fila)
@@ -646,7 +703,7 @@ class SeleccionarCuentaBCVDialog(QDialog):
             self.tabla.setItem(fila, 2, QTableWidgetItem(saldo_text))
 
             # Saldo a Favor
-            saldo_favor = _as_decimal(cuenta.saldo_favor) if cuenta.saldo_favor else Decimal("0.00")
+            saldo_favor = saldo_favor_cliente
             saldo_favor_text = f"${float(saldo_favor):,.2f}"
             if self.tasa_bcv:
                 tasa_bcv = float(self.tasa_bcv) if not isinstance(self.tasa_bcv, float) else self.tasa_bcv
@@ -687,6 +744,15 @@ class SeleccionarCuentaBCVDialog(QDialog):
 
         self.cuenta_seleccionada = self.cuentas[fila_actual]
         self.accept()
+
+
+# La deuda de un cliente se suma sobre TODAS sus cuentas: el listado pagina de a 20 e incluye las ya pagadas.
+TODAS_LAS_CUENTAS = 1_000_000
+
+
+def _deuda_abierta(cuentas) -> Decimal:
+    """Lo mismo que amortiza el abono general: cuentas pendientes o parciales."""
+    return sum((c.saldo_pendiente for c in cuentas if c.estado in ("pendiente", "parcial")), Decimal("0.00"))
 
 
 class AbonoGeneralBCVDialog(ConversionBolivaresMixin, QDialog):
@@ -746,12 +812,16 @@ class AbonoGeneralBCVDialog(ConversionBolivaresMixin, QDialog):
                     session,
                     id_cliente=self.cliente.id_cliente if self.cliente else None,
                     id_usuario=self.id_usuario,
+                    por_pagina=TODAS_LAS_CUENTAS,
                 )
-                deuda_total = sum(cuenta.saldo_pendiente for cuenta in resultado["items"])
+                deuda_total = _deuda_abierta(resultado["items"])
+                self.deuda_total: Decimal | None = deuda_total
             finally:
                 session.close()
         except Exception:
+            logger.warning("No se pudo calcular la deuda BCV del cliente", exc_info=True)
             deuda_total = Decimal("0.00")
+            self.deuda_total = None
 
         lbl_deuda = QLabel(f"Deuda total BCV: ${float(deuda_total):,.2f}")
         if self.tasa_bcv:
@@ -762,27 +832,30 @@ class AbonoGeneralBCVDialog(ConversionBolivaresMixin, QDialog):
         lbl_deuda.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {COLOR_TEXT_MUTED};")
         layout.addWidget(lbl_deuda)
 
-        # Calcular saldo a favor del cliente (desde la primera cuenta BCV del cliente)
+        # Saldo a favor del cliente = suma de saldo_disponible de sus notas de credito
+        # vigentes. Es la fuente real: cuentas_por_cobrar_bcv.saldo_favor no la escribe
+        # ningun trigger/servicio, y un cliente sin facturas BCV (pago que queda todo
+        # como saldo a favor) no tiene cuenta donde reflejarla.
         saldo_favor = Decimal("0.00")
         if self.cliente:
             try:
                 session = self.session_factory()
                 try:
-                    from app.db.models import CuentaPorCobrarBCV, FacturaVenta
+                    from sqlalchemy import func
 
-                    primera_cuenta = (
-                        session.query(CuentaPorCobrarBCV)
-                        .join(
-                            FacturaVenta,
-                            FacturaVenta.id_factura == CuentaPorCobrarBCV.id_factura,
+                    from app.db.models import NotaCreditoCliente
+
+                    saldo_favor = (
+                        session.query(func.coalesce(func.sum(NotaCreditoCliente.saldo_disponible), 0))
+                        .filter(
+                            NotaCreditoCliente.id_cliente == self.cliente.id_cliente,
+                            NotaCreditoCliente.es_bcv == 1,
+                            NotaCreditoCliente.estado == "disponible",
                         )
-                        .filter(FacturaVenta.id_cliente_factura == self.cliente.id_cliente)
-                        .first()
+                        .scalar()
                     )
-                    if primera_cuenta:
-                        saldo_favor = primera_cuenta.saldo_favor if primera_cuenta.saldo_favor else Decimal("0.00")
-                        if saldo_favor is None:
-                            saldo_favor = Decimal("0.00")
+                    # Sesiones mockeadas en tests devuelven MagicMock: solo un Decimal real cuenta.
+                    saldo_favor = saldo_favor if isinstance(saldo_favor, Decimal) else Decimal("0.00")
                 finally:
                     session.close()
             except Exception as e:
@@ -881,6 +954,15 @@ class AbonoGeneralBCVDialog(ConversionBolivaresMixin, QDialog):
         self.referencia_input.setMaxLength(100)
         layout.addWidget(lbl_ref)
         layout.addWidget(self.referencia_input)
+
+        lbl_desc = QLabel("Descripción")
+        lbl_desc.setProperty("class", "FormLabel")
+        self.descripcion_input = QLineEdit()
+        self.descripcion_input.setPlaceholderText("Opcional")
+        self.descripcion_input.setFixedHeight(32)
+        self.descripcion_input.setMaxLength(255)  # columna descripcion VARCHAR(255)
+        layout.addWidget(lbl_desc)
+        layout.addWidget(self.descripcion_input)
 
         root.addWidget(card, stretch=1)
 
@@ -1100,9 +1182,37 @@ class AbonoGeneralBCVDialog(ConversionBolivaresMixin, QDialog):
                     # Si no hay tasa BCV, usar 1.0 como tasa por defecto para efectivo
                     tasa_cambio = Decimal("1.00")
 
+            datos = [
+                ("Método", self.metodo_combo.currentText()),
+                ("Entra en", self.origen_combo.currentText()),
+                ("Referencia", self.referencia_input.text().strip()),
+            ]
+            saldo = None
+            if self.deuda_total is not None:  # si no se pudo consultar la deuda, no se inventa un saldo
+                saldo = CambioDeSaldo(
+                    "Deuda BCV del cliente", self.deuda_total, "Este abono", monto_abono, excedente_a_favor=True
+                )
+            if not confirmar_operacion(
+                self,
+                Resumen(
+                    "Confirmar abono BCV",
+                    "Registrar abono",
+                    subtitulo=self.cliente.nombre_razon_social if self.cliente else "",
+                    icono="fa5s.hand-holding-usd",
+                    saldo=saldo,
+                    monto=None if saldo else ("Monto del abono", monto_usd(monto_abono)),
+                    datos=datos,
+                    aviso="Una vez registrado, el abono no se puede anular desde el sistema.",
+                ),
+            ):
+                return
+
             # Aplicar abono general usando el servicio BCV
             session = self.session_factory()
             try:
+                referencia = self.referencia_input.text().strip() or None
+                if referencia and not advertir_referencia_duplicada(self, session, referencia):
+                    return
                 self.abono_aplicado = reintentar_en_deadlock(
                     lambda: PagoBCVService.aplicar_abono_general_cliente_bcv(
                         session=session,
@@ -1116,7 +1226,8 @@ class AbonoGeneralBCVDialog(ConversionBolivaresMixin, QDialog):
                         moneda_pago=moneda_pago_por_tasa(self.tasa_combo.currentText())
                         if tipo_origen == "banco"
                         else None,
-                        referencia=self.referencia_input.text().strip() or None,
+                        referencia=referencia,
+                        descripcion=self.descripcion_input.text().strip() or None,
                         id_usuario=self.id_usuario,
                     ),
                     session=session,
@@ -1331,8 +1442,34 @@ class DetalleCuentasBCVDialog(VerFacturaDesdeFilaMixin, MixinPermisos, QDialog):
             self.tabla.setCellWidget(fila, 6, estado_widget)
             self.tabla.setCellWidget(fila, 7, self._boton_ver_factura(cuenta))
 
-        # Calcular y mostrar saldo a favor
-        saldo_favor_total = sum(_as_decimal(c.saldo_favor) if c.saldo_favor else Decimal("0.00") for c in self.cuentas)
+        # Saldo a favor del cliente = suma de saldo_disponible de sus notas de credito
+        # vigentes. Es la fuente real: cuentas_por_cobrar_bcv.saldo_favor no la escribe
+        # ningun trigger/servicio, y un cliente sin facturas BCV (pago que queda todo
+        # como saldo a favor) no tiene cuenta donde reflejarla.
+        saldo_favor_total = Decimal("0.00")
+        if self.cliente:
+            try:
+                session = self.session_factory()
+                try:
+                    from sqlalchemy import func
+
+                    from app.db.models import NotaCreditoCliente
+
+                    saldo_favor_total = (
+                        session.query(func.coalesce(func.sum(NotaCreditoCliente.saldo_disponible), 0))
+                        .filter(
+                            NotaCreditoCliente.id_cliente == self.cliente.id_cliente,
+                            NotaCreditoCliente.es_bcv == 1,
+                            NotaCreditoCliente.estado == "disponible",
+                        )
+                        .scalar()
+                    )
+                    saldo_favor_total = saldo_favor_total if isinstance(saldo_favor_total, Decimal) else Decimal("0.00")
+                finally:
+                    session.close()
+            except Exception as e:
+                logger.warning(f"Error al obtener saldo a favor BCV: {e}")
+                saldo_favor_total = Decimal("0.00")
         if saldo_favor_total > 0:
             self.lbl_saldo_favor.setText(f"Saldo a favor: ${float(saldo_favor_total):,.2f}")
         else:
@@ -1381,6 +1518,7 @@ class DetalleCuentasBCVDialog(VerFacturaDesdeFilaMixin, MixinPermisos, QDialog):
                     MessageBox.information(self, "Cobro registrado", "El cobro BCV se registró con éxito.")
                     # Recargar la tabla de detalle
                     self._recargar_cuentas()
+                    self._mostrar_historial_cliente()
             finally:
                 session.close()
         except PermisoDenegadoError:
@@ -1406,6 +1544,20 @@ class DetalleCuentasBCVDialog(VerFacturaDesdeFilaMixin, MixinPermisos, QDialog):
         except Exception:
             logger.exception("Fallo al recargar cuentas BCV del cliente")
 
+    def _mostrar_historial_cliente(self) -> None:
+        """Tras un cobro/abono exitoso muestra el historial del cliente directo en la
+        vista Estado de cuenta, para ver el pago ya reflejado en la relacion."""
+        if self.cliente is None:
+            return
+        HistorialClienteWindow(
+            self.session_factory,
+            self.cliente.id_cliente,
+            self.cliente,
+            id_usuario=self.id_usuario,
+            parent=self,
+            vista_inicial=VISTA_ESTADO_CUENTA,
+        ).exec()
+
     def _aplicar_abono_general(self) -> None:
         """Abre el diálogo de abono general BCV para el cliente."""
         if not self._exigir_permiso("crear", "No tienes permiso para registrar cobros."):
@@ -1423,6 +1575,7 @@ class DetalleCuentasBCVDialog(VerFacturaDesdeFilaMixin, MixinPermisos, QDialog):
                 MessageBox.information(self, "Abono aplicado", "El abono general BCV se aplicó con éxito.")
                 # Recargar la tabla de detalle
                 self._recargar_cuentas()
+                self._mostrar_historial_cliente()
         except PermisoDenegadoError:
             MessageBox.warning(self, "Sin permiso", "No tienes permiso para aplicar abonos.")
         except Exception:
@@ -1439,38 +1592,11 @@ def _tarea_cargar_cuentas_bcv(session, id_usuario: int, **filtros) -> dict:
         ),
         session=session,
     )
-    subquery = (
-        session.query(
-            func.sum(CuentaPorCobrarBCV.saldo_pendiente).label("saldo_cliente"),
-            func.sum(CuentaPorCobrarBCV.saldo_favor).label("saldo_favor_cliente"),
-        )
-        .join(FacturaVenta, FacturaVenta.id_factura == CuentaPorCobrarBCV.id_factura)
-        .join(Cliente, Cliente.id_cliente == FacturaVenta.id_cliente_factura)
-        .filter(CuentaPorCobrarBCV.estado.in_(("pendiente", "parcial")))
-        .group_by(Cliente.id_cliente)
-        .having(func.sum(CuentaPorCobrarBCV.saldo_pendiente) > 0)
-        .subquery()
-    )
-    total_pendiente, total_favor, total_clientes = (
-        session.query(
-            func.coalesce(func.sum(subquery.c.saldo_cliente), 0),
-            func.coalesce(func.sum(subquery.c.saldo_favor_cliente), 0),
-            func.count(),
-        )
-        .select_from(subquery)
-        .one()
-    )
     try:
         tasa = TasaService.obtener_tasa_actual(session, id_usuario=id_usuario)
     except Exception:  # informativa: sin permiso o sin tasa, el panel sigue sin el equivalente en Bs
         tasa = None
-    return {
-        "resultado": resultado,
-        "tasa": tasa,
-        "total_pendiente": Decimal(str(total_pendiente or 0)),
-        "total_favor": Decimal(str(total_favor or 0)),
-        "total_clientes": int(total_clientes or 0),
-    }
+    return {"resultado": resultado, "tasa": tasa}
 
 
 def _tarea_cuentas_cliente_bcv(session, session_factory, id_cliente: int) -> dict:
@@ -1517,9 +1643,7 @@ class CuentasPorCobrarBCVPanel(CargaAsincronaMixin, MixinPaginacion, QWidget):
         self.filtro_vendedor = None
         self._tasa_bcv = None
         self._cuentas_cargadas = []
-        self._total_pendiente = Decimal("0.00")
-        self._total_favor = Decimal("0.00")
-        self._total_registros = 0
+
         self.setObjectName("ContentArea")
         self._setup_ui()
         self._cargar_vendedores()
@@ -1564,6 +1688,15 @@ class CuentasPorCobrarBCVPanel(CargaAsincronaMixin, MixinPaginacion, QWidget):
             " padding: 3px 10px;"
         )
 
+        # Saldo a favor TOTAL de todos los clientes filtrados (suma de sus notas de
+        # credito vigentes), junto a la deuda total.
+        self.lbl_saldo_favor = QLabel("Saldo a favor: $0.00")
+        self.lbl_saldo_favor.setStyleSheet(
+            f"color: {COLOR_PRIMARY}; font-size: 13px; font-weight: bold;"
+            f" background-color: {COLOR_TABLE_HEADER}; border-radius: 10px;"
+            " padding: 3px 10px;"
+        )
+
         # Tasa BCV vigente
         self.lbl_tasa = QLabel()
         self.lbl_tasa.setStyleSheet(
@@ -1576,6 +1709,7 @@ class CuentasPorCobrarBCVPanel(CargaAsincronaMixin, MixinPaginacion, QWidget):
         h.addWidget(lbl)
         h.addWidget(self.lbl_total)
         h.addWidget(self.lbl_saldo_total)
+        h.addWidget(self.lbl_saldo_favor)
         h.addWidget(self.lbl_tasa)
         h.addStretch()
         return w
@@ -1684,6 +1818,17 @@ class CuentasPorCobrarBCVPanel(CargaAsincronaMixin, MixinPaginacion, QWidget):
         h.addWidget(self.paginacion)
         h.addStretch()
 
+        # Abono a cualquier cliente aunque no tenga facturas BCV pendientes: el pago
+        # queda como saldo a favor (nota de credito) -- el listado solo muestra clientes
+        # con deuda o saldo a favor, asi que el cliente se elige en un dialogo aparte.
+        btn_abono_cliente = QPushButton("Abono a Cliente")
+        btn_abono_cliente.setIcon(qta.icon("fa5s.hand-holding-usd", color=COLOR_TEXT_DARK))
+        btn_abono_cliente.setObjectName("BtnPrimary")
+        btn_abono_cliente.setFixedHeight(32)
+        btn_abono_cliente.setAutoDefault(False)
+        btn_abono_cliente.clicked.connect(self._abono_a_cliente)
+        h.addWidget(btn_abono_cliente)
+
         btn_ver_detalle = QPushButton("Ver Detalle")
         btn_ver_detalle.setIcon(qta.icon("fa5s.list", color=COLOR_TEXT_DARK))
         btn_ver_detalle.setObjectName("BtnSecondary")
@@ -1722,11 +1867,6 @@ class CuentasPorCobrarBCVPanel(CargaAsincronaMixin, MixinPaginacion, QWidget):
     def _mostrar_cuentas(self, datos: dict) -> None:
         self._mostrar_tasa(datos["tasa"])
         self._mostrar_datos(datos["resultado"])
-        self._total_pendiente = datos["total_pendiente"]
-        self._total_favor = datos["total_favor"]
-        self._total_registros = datos["total_clientes"]
-        self.lbl_total.setText(f"{self._total_registros} clientes con saldo pendiente")
-        self.lbl_saldo_total.setText(f"${float(self._total_pendiente):,.2f}")
 
     @staticmethod
     def _item_numerico(texto: str, alineacion: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignRight) -> QTableWidgetItem:
@@ -1793,6 +1933,17 @@ class CuentasPorCobrarBCVPanel(CargaAsincronaMixin, MixinPaginacion, QWidget):
 
         # Pagina y total_paginas vienen ya corregidos por el servicio (paginar()).
         self.paginacion.actualizar_desde(resultado)
+
+        self.lbl_total.setText(f"{resultado.get('clientes_con_deuda', total)} clientes con saldo pendiente")
+        # Todas las paginas de los clientes filtrados (lo suma el servicio), igual que el conteo de arriba.
+        saldo_total = _as_decimal(resultado.get("saldo_total_general", Decimal("0.00")))
+        self.lbl_saldo_total.setText(f"${float(saldo_total):,.2f}")
+        saldo_favor_total = _as_decimal(resultado.get("saldo_favor_general", Decimal("0.00")))
+        clientes_favor = int(resultado.get("clientes_con_saldo_favor") or 0)
+        texto_favor = f"Saldo a favor: ${float(saldo_favor_total):,.2f}"
+        if clientes_favor:
+            texto_favor += f" ({clientes_favor} cliente{'s' if clientes_favor != 1 else ''})"
+        self.lbl_saldo_favor.setText(texto_favor)
 
         logger.info(f"Mostrando {len(items)} clientes agrupados de {total} total, página {pagina}")
 
@@ -1896,6 +2047,34 @@ class CuentasPorCobrarBCVPanel(CargaAsincronaMixin, MixinPaginacion, QWidget):
         item = self._cuentas_cargadas[fila_actual]
         self._mostrar_cuentas_cliente(item)
 
+    def _abono_a_cliente(self) -> None:
+        """Abono BCV a cualquier cliente, tenga o no facturas BCV pendientes: si no
+        debe nada, el pago completo queda como saldo a favor (nota de credito). El
+        listado solo muestra clientes con deuda o saldo a favor, asi que el cliente se
+        elige en un dialogo de busqueda aparte."""
+        if not tiene_permiso(self.session_factory, self.id_usuario, "pagos", "crear"):
+            MessageBox.warning(self, "Sin permiso", "No tienes permiso para registrar cobros.")
+            return
+        dialogo = SeleccionarClienteDialog(self.session_factory, self.id_usuario, parent=self)
+        if not dialogo.exec() or dialogo.cliente_seleccionado is None:
+            return
+        try:
+            abono = AbonoGeneralBCVDialog(
+                self.session_factory,
+                dialogo.cliente_seleccionado,
+                self.id_usuario,
+                tasa_bcv=self._tasa_bcv,
+                parent=self,
+            )
+            if abono.exec() and abono.abono_aplicado is not None:
+                MessageBox.information(self, "Abono aplicado", "El abono general BCV se aplicó con éxito.")
+                self.cargar_cuentas()
+        except PermisoDenegadoError:
+            MessageBox.warning(self, "Sin permiso", "No tienes permiso para aplicar abonos.")
+        except Exception:
+            logger.exception("Fallo al aplicar abono BCV a cliente sin deuda")
+            MessageBox.critical(self, "Error", "No se pudo aplicar el abono general BCV.")
+
     def _filtros_exportacion_cuentas_bcv(self) -> dict:
         """Estado y vendedor activos, para el encabezado del reporte exportado."""
         filtros = {}
@@ -1961,11 +2140,13 @@ class CuentasPorCobrarBCVPanel(CargaAsincronaMixin, MixinPaginacion, QWidget):
                     "Excel (*.xlsx)",
                 )
                 if ruta:
+                    config_empresa = EmpresaService.obtener_datos_documento(session)
                     exportar_excel(
                         ruta,
                         encabezados,
                         filas,
                         titulo="Cuentas por Cobrar BCV (Agrupadas por Cliente)",
+                        config_empresa=config_empresa,
                         filtros=self._filtros_exportacion_cuentas_bcv(),
                         total_row=self._fila_totales_cuentas_bcv(items, len(encabezados)),
                         total_label="TOTALES",
@@ -2021,12 +2202,15 @@ class CuentasPorCobrarBCVPanel(CargaAsincronaMixin, MixinPaginacion, QWidget):
                     "PDF (*.pdf)",
                 )
                 if ruta:
+                    config_empresa = EmpresaService.obtener_datos_documento(session)
                     exportar_pdf(
                         ruta,
                         "Cuentas por Cobrar BCV (Agrupadas por Cliente)",
                         encabezados,
                         filas,
                         filtros=self._filtros_exportacion_cuentas_bcv(),
+                        col_widths=[1.6, 1.2, 1.2, 1.4, 0.7, 1.1, 1.0],
+                        config_empresa=config_empresa,
                         total_row=self._fila_totales_cuentas_bcv(items, len(encabezados)),
                         total_label="TOTALES",
                     )

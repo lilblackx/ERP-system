@@ -1,15 +1,19 @@
+import json
 import logging
 import uuid
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from types import SimpleNamespace
 
 from sqlalchemy import func, or_, select, union
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.models import (
+    AplicacionNotaCreditoCliente,
     Caja,
     Cliente,
     ComisionFactura,
+    ConciliacionPartida,
     ConfiguracionEmpresa,
     ControlDeTasa,
     CuentaBancaria,
@@ -29,13 +33,14 @@ from app.services.auditoria import AuditoriaService
 from app.services.busqueda_sql import contiene, patron_contiene
 from app.services.busqueda_sql import escapar_like as _escapar_like
 from app.services.comisiones import ComisionService
+from app.services.correlativos import siguiente_numero as _siguiente_correlativo
 from app.services.db_utils import (
     _es_deadlock,
     _es_lock_timeout,
     aplicar_lock_timeout,
     confirmar_transaccion,
 )
-from app.services.notas_credito import NotaCreditoService
+from app.services.notas_credito import NotaCreditoService, consultar_aplicaciones_cliente
 from app.services.paginacion import paginar
 from app.services.pagos import PagoService
 from app.services.pagos_bcv import PagoBCVService
@@ -50,10 +55,9 @@ logger = logging.getLogger(__name__)
 
 def _numero_factura_temporal() -> str:
     """Placeholder unico para el INSERT inicial: numero_factura es NOT NULL UNIQUE y el
-    numero definitivo (FV-{id_factura:06d}) solo se conoce despues del flush que asigna
-    el id_factura real. Generarlo antes con MAX(id_factura)+1 tiene una carrera entre dos
-    emisiones concurrentes que leen el mismo MAX y violan el UNIQUE -- este placeholder
-    aleatorio evita esa colision sin necesitar un lock de tabla completa."""
+    numero definitivo (FV-{correlativo:06d}, ver correlativos.py) se asigna despues del
+    flush. Un placeholder aleatorio evita colisiones sin necesitar un lock de tabla
+    completa antes de conocer el correlativo."""
     return f"TMP-{uuid.uuid4().hex[:16]}"
 
 
@@ -89,6 +93,38 @@ def _deuda_pendiente_cliente(session: Session, id_cliente: int) -> Decimal:
         .scalar()
     )
     return Decimal(str(deuda)) + Decimal(str(deuda_bcv))
+
+
+def _facturas_vencidas_cliente(session: Session, id_cliente: int, hoy: date | None = None) -> int:
+    """Cuantas facturas del cliente tienen una cuenta por cobrar abierta y vencida
+    (estado pendiente/parcial/vencida, saldo_pendiente>0, fecha_vencimiento pasada) --
+    normales y BCV. Una factura BCV deja su cuenta normal en saldo 0, asi que el
+    saldo_pendiente>0 evita contarla dos veces."""
+    hoy = hoy or date.today()
+    total = 0
+    for modelo in (CuentaPorCobrar, CuentaPorCobrarBCV):
+        total += (
+            session.query(func.count())
+            .select_from(modelo)
+            .join(FacturaVenta, FacturaVenta.id_factura == modelo.id_factura)
+            .filter(
+                FacturaVenta.id_cliente_factura == id_cliente,
+                modelo.estado.in_(("pendiente", "parcial", "vencida")),
+                modelo.saldo_pendiente > 0,
+                modelo.fecha_vencimiento < hoy,
+            )
+            .scalar()
+            or 0
+        )
+    return total
+
+
+def _saldo_por_cobrar(session: Session, id_factura: int, cxc: CuentaPorCobrar | None) -> Decimal:
+    """Lo que le queda por pagar a una factura: en una BCV (tambien las de solo articulos BCV, sin porcentaje) la
+    deuda esta en su cuenta BCV y la normal queda en cero."""
+    cuenta_bcv = session.query(CuentaPorCobrarBCV).filter(CuentaPorCobrarBCV.id_factura == id_factura).first()
+    cuenta = cuenta_bcv if cuenta_bcv is not None else cxc
+    return cuenta.saldo_pendiente if cuenta is not None else Decimal("0.00")
 
 
 def _cxc_vencida(cxc: CuentaPorCobrar | CuentaPorCobrarBCV, hoy: date) -> bool:
@@ -173,6 +209,28 @@ def _convertir_a_usd(monto_moneda_origen: Decimal, moneda: str, tasa: ControlDeT
 _TOPE_IDS_BUSQUEDA = 1000
 
 
+def _detalles_desde_snapshot(json_texto: str) -> list:
+    """Reconstruye las lineas de una factura anulada desde el snapshot JSON que guarda
+    anular_factura() en factura_venta.detalle_anulado. Los objetos devueltos exponen los
+    mismos atributos que FacturaDetalle/Inventario leen el dialogo de detalle y el PDF
+    (.producto.nombre_producto/.cod_producto, .tipo_venta, .cantidad_producto,
+    .precio_unitario, .observaciones_item) -- son de solo lectura, nunca se persisten."""
+    lineas = json.loads(json_texto)
+    return [
+        SimpleNamespace(
+            producto=SimpleNamespace(
+                cod_producto=linea.get("cod_producto"),
+                nombre_producto=linea.get("nombre_producto") or "Producto eliminado",
+            ),
+            tipo_venta=linea.get("tipo_venta"),
+            cantidad_producto=Decimal(str(linea["cantidad_producto"])),
+            precio_unitario=Decimal(str(linea["precio_unitario"])),
+            observaciones_item=linea.get("observaciones_item"),
+        )
+        for linea in lineas
+    ]
+
+
 class VentaService:
     @staticmethod
     def emitir_factura(
@@ -192,6 +250,8 @@ class VentaService:
         dias_credito_personalizados: int | None = None,
         motivo_dias_credito: str | None = None,
         id_autorizador_dias_credito: int | None = None,
+        motivo_facturas_vencidas: str | None = None,
+        id_autorizador_facturas_vencidas: int | None = None,
         metodo_vuelto: str | None = None,
         id_caja_vuelto: int | None = None,
         id_cuenta_bancaria_vuelto: int | None = None,
@@ -274,6 +334,22 @@ class VentaService:
                 fecha_vencimiento = date.today() + timedelta(days=dias_credito_aplicados)
         elif dias_credito_personalizados is not None:
             raise ValueError("dias_credito_personalizados solo aplica a condicion_pago='credito'")
+
+        # Venta a credito con el cliente ya moroso (>=1 factura vencida con saldo en CxC o
+        # CxC BCV): exige motivo + autorizacion de un supervisor con permiso
+        # 'facturas_vencidas'/'crear' -- mismo mecanismo que descuentos/dias de
+        # credito/vuelto. El chequeo corre antes de insertar la factura nueva, asi que la
+        # cuenta por cobrar que esta misma emision va a abrir no se cuenta.
+        requiere_autorizacion_vencidas = False
+        if condicion_pago == "credito" and _facturas_vencidas_cliente(session, id_cliente) > 0:
+            if not motivo_facturas_vencidas:
+                raise ValueError("El cliente tiene facturas vencidas: la venta a credito requiere un motivo")
+            if id_autorizador_facturas_vencidas is None:
+                raise ValueError(
+                    "El cliente tiene facturas vencidas y la venta a credito requiere autorizacion de un supervisor"
+                )
+            require_permiso(session, id_autorizador_facturas_vencidas, "facturas_vencidas", "crear")
+            requiere_autorizacion_vencidas = True
 
         if id_tasa is not None and session.get(ControlDeTasa, id_tasa) is None:
             raise ValueError("Tasa de cambio no encontrada")
@@ -475,7 +551,11 @@ class VentaService:
         # que la suma de formas de pago cubra la factura (solo contado, ver mas abajo).
         total_a_cobrar = subtotal_con_descuento + monto_iva
 
+        # Una factura BCV (con porcentaje o con articulos BCV) lleva su deuda en la cuenta BCV; la normal queda en cero.
+        usa_cuenta_bcv = (porcentaje_bcv is not None and Decimal(str(porcentaje_bcv)) > 0) or hay_articulo_bcv
+
         # --- Validar limite de credito del cliente ---
+        notas_a_favor = []  # saldo a favor que esta factura va a consumir, la nota mas antigua primero
         if condicion_pago == "credito":
             # WITH (UPDLOCK, ROWLOCK): mismo patron que el stock mas arriba (hallazgo #2
             # de la auditoria de facturacion) -- sin esto, dos ventas a credito
@@ -495,11 +575,20 @@ class VentaService:
             # Incluye la deuda BCV del cliente (ver _deuda_pendiente_cliente).
             deuda_actual = _deuda_pendiente_cliente(session, id_cliente)
 
+            # Solo la bolsa de la cartera de esta factura (en dolares, 1 a 1, como se descuentan sus cobros).
+            notas_a_favor = NotaCreditoService.notas_con_saldo(
+                session, id_cliente, es_bcv=usa_cuenta_bcv, bloquear=True
+            )
+            saldo_a_favor = sum((nota.saldo_disponible for nota in notas_a_favor), Decimal("0.00"))
+            # Solo lo que de verdad queda debiendo cuenta contra el limite.
+            por_cobrar = total_a_cobrar - min(saldo_a_favor, total_a_cobrar)
+
             limite_credito = cliente.limite_credito if cliente.limite_credito is not None else Decimal("0.00")
-            if deuda_actual + total_a_cobrar > limite_credito:
+            if deuda_actual + por_cobrar > limite_credito:
+                con_saldo = f" (ya descontado su saldo a favor de {saldo_a_favor})" if saldo_a_favor > 0 else ""
                 raise ValueError(
                     f"El cliente excede su limite de credito: deuda actual {deuda_actual} + "
-                    f"nueva factura {total_a_cobrar} > limite {limite_credito}"
+                    f"nueva factura {por_cobrar}{con_saldo} > limite {limite_credito}"
                 )
 
         # id_tasa: si no se paso explicitamente, se toma un snapshot de la tasa de cambio
@@ -621,7 +710,10 @@ class VentaService:
         # --- Insercion atomica de cabecera y lineas ---
         # numero_factura/numero_control definitivos se asignan DESPUES del flush -- ver
         # _numero_factura_temporal()/_numero_control_temporal() para el porque del
-        # placeholder.
+        # placeholder. El correlativo se consume dentro de esta misma transaccion: si
+        # la emision revierte (error, deadlock, apagado forzoso), el numero no se quema
+        # -- a diferencia del id_factura IDENTITY, que si podia saltar ~10.000 valores
+        # por la cache de identity de SQL Server tras un reinicio sin checkpoint.
         factura = FacturaVenta(
             numero_factura=_numero_factura_temporal(),
             numero_control=_numero_control_temporal(),
@@ -647,11 +739,16 @@ class VentaService:
             dias_credito_aplicados=dias_credito_aplicados,
             motivo_dias_credito=(motivo_dias_credito if hubo_override_dias_credito else None),
             autorizado_por_dias_credito=(id_autorizador_dias_credito if hubo_override_dias_credito else None),
+            motivo_facturas_vencidas=(motivo_facturas_vencidas if requiere_autorizacion_vencidas else None),
+            autorizado_por_facturas_vencidas=(
+                id_autorizador_facturas_vencidas if requiere_autorizacion_vencidas else None
+            ),
         )
         session.add(factura)
         session.flush()
-        factura.numero_factura = f"FV-{factura.id_factura:06d}"
-        factura.numero_control = f"00-{factura.id_factura:08d}"
+        correlativo = _siguiente_correlativo(session, "factura_venta")
+        factura.numero_factura = f"FV-{correlativo:06d}"
+        factura.numero_control = f"00-{correlativo:08d}"
 
         detalles_creados = []
         for item in items:
@@ -690,7 +787,6 @@ class VentaService:
 
         # Si hay porcentaje BCV o artículos BCV, la cuenta por cobrar original debe tener saldo 0
         # (solo la cuenta BCV maneja el monto total)
-        usa_cuenta_bcv = (porcentaje_bcv is not None and Decimal(str(porcentaje_bcv)) > 0) or hay_articulo_bcv
         if usa_cuenta_bcv:
             # La cuenta por cobrar original debe tener saldo 0
             if cxc is not None:
@@ -715,6 +811,7 @@ class VentaService:
         # --- Cuenta por Cobrar BCV: si se especificó un porcentaje BCV O hay artículos BCV,
         # crear cuenta separada con el monto total de la factura. La cuenta por cobrar
         # original tiene saldo 0, solo la cuenta BCV maneja el monto total.
+        cuenta_bcv_de_la_factura = None
         if porcentaje_bcv is not None or hay_articulo_bcv:
             porcentaje_bcv_valor = Decimal(str(porcentaje_bcv)) if porcentaje_bcv is not None else Decimal("0.00")
             if porcentaje_bcv_valor > 0 or hay_articulo_bcv:
@@ -739,6 +836,7 @@ class VentaService:
                 )
                 session.add(cxc_bcv)
                 session.flush()  # Asegurar que se inserte la cuenta BCV antes de continuar
+                cuenta_bcv_de_la_factura = cxc_bcv
                 logger.info(
                     f"BCV - Cuenta creada exitosamente: ID={cxc_bcv.id_cuenta_por_cobrar}, "
                     f"estado={cxc_bcv.estado}, saldo={cxc_bcv.saldo_pendiente}"
@@ -926,6 +1024,17 @@ class VentaService:
             factura.autorizado_por_vuelto = id_autorizador_vuelto if metodo_vuelto != "efectivo" else None
             factura.fecha_autorizacion_vuelto = datetime.now() if metodo_vuelto != "efectivo" else None
 
+        # --- Saldo a favor: se aplica a la factura recien emitida, en esta misma transaccion ---
+        saldo_a_favor_aplicado: list[dict] = []
+        saldo_por_cobrar = None
+        if notas_a_favor and cxc is not None:
+            session.flush()
+            session.refresh(cxc)  # el saldo real, con el trigger y el ajuste de IVA/descuento ya aplicados
+            saldo_a_favor_aplicado = NotaCreditoService._aplicar_saldo_a_favor(
+                session, notas_a_favor, cxc, id_usuario, factura.fecha_emision, cuenta_bcv=cuenta_bcv_de_la_factura
+            )
+            saldo_por_cobrar = (cuenta_bcv_de_la_factura or cxc).saldo_pendiente
+
         if pedido is not None:
             marcar_pedido_facturado(pedido, factura.id_factura, id_usuario)
 
@@ -942,6 +1051,23 @@ class VentaService:
             factura.total_venta,
             id_usuario,
         )
+
+        for aplicacion in saldo_a_favor_aplicado:
+            AuditoriaService.registrar_evento(
+                session,
+                id_usuario=id_usuario,
+                accion="APLICACION_NOTA_CREDITO_CLIENTE",
+                modulo="NOTAS_CREDITO",
+                detalle={
+                    "numero_nota_credito": aplicacion["numero_nota_credito"],
+                    "origen": aplicacion["descripcion"],
+                    "id_factura_destino": factura.id_factura,
+                    "numero_factura_destino": factura.numero_factura,
+                    "monto": str(aplicacion["monto"]),
+                    "saldo_restante_nota": str(aplicacion["saldo_restante_nota"]),
+                    "automatica": True,
+                },
+            )
 
         AuditoriaService.registrar_evento(
             session,
@@ -974,9 +1100,26 @@ class VentaService:
                     if condicion_pago == "contado"
                     else None
                 ),
+                "saldo_a_favor_aplicado": (
+                    [
+                        {"numero_nota_credito": a["numero_nota_credito"], "monto": str(a["monto"])}
+                        for a in saldo_a_favor_aplicado
+                    ]
+                    or None
+                ),
             },
         )
+        # Para el aviso al terminar de facturar (no son columnas): que notas se usaron y cuanto queda por cobrar.
+        factura.saldo_a_favor_aplicado = saldo_a_favor_aplicado
+        factura.saldo_por_cobrar_al_emitir = saldo_por_cobrar
         return factura
+
+    @staticmethod
+    def facturas_vencidas_cliente(session: Session, id_cliente: int) -> int:
+        """Facturas vencidas abiertas del cliente (CxC y CxC BCV) -- para que la UI avise
+        y pida la autorizacion ANTES de emitir; la validacion real sigue siendo la de
+        emitir_factura (aqui no se exige permiso: solo cuenta)."""
+        return _facturas_vencidas_cliente(session, id_cliente)
 
     @staticmethod
     def anular_factura(session: Session, id_factura: int, id_usuario: int | None, motivo: str) -> FacturaVenta:
@@ -1071,8 +1214,21 @@ class VentaService:
                     synchronize_session=False
                 )
 
-        cxc = session.query(CuentaPorCobrar).filter(CuentaPorCobrar.id_factura == id_factura).first()
+        # Bloqueada antes de sumar lo abonado: un cobro o una nota aplicada a la vez tiene que esperar, o quedaria
+        # fuera de lo que se le devuelve al cliente.
+        cxc = (
+            session.execute(
+                select(CuentaPorCobrar)
+                .where(CuentaPorCobrar.id_factura == id_factura)
+                .with_hint(CuentaPorCobrar, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
+                .execution_options(populate_existing=True)
+            )
+            .scalars()
+            .first()
+        )
         monto_pagado = Decimal("0.00")
+        saldo_a_favor_repuesto: list[dict] = []
+        tiene_historia = False  # la cuenta tiene aplicaciones o conciliaciones que la referencian: no se borra
         if cxc is not None:
             monto_pagado = (
                 session.query(func.coalesce(func.sum(PagoCobro.monto), 0))
@@ -1080,13 +1236,39 @@ class VentaService:
                 .scalar()
             )
             monto_pagado = Decimal(str(monto_pagado))
+            # Una transferencia conciliada es dinero que entro, igual que un pago: tambien se le debe al cliente.
+            conciliado = (
+                session.query(func.coalesce(func.sum(ConciliacionPartida.monto), 0))
+                .filter(ConciliacionPartida.id_cuenta_por_cobrar == cxc.id_cuenta_por_cobrar)
+                .scalar()
+            )
+            monto_pagado += Decimal(str(conciliado))
+            # El saldo a favor aplicado NO genera otra nota: vuelve a la nota de la que salio.
+            tiene_historia = (
+                session.query(AplicacionNotaCreditoCliente.id_aplicacion)
+                .filter(AplicacionNotaCreditoCliente.id_cuenta_por_cobrar == cxc.id_cuenta_por_cobrar)
+                .first()
+                is not None
+            )
+            saldo_a_favor_repuesto = NotaCreditoService._revertir_aplicaciones(
+                session, cxc.id_cuenta_por_cobrar, id_usuario
+            )
 
         # Factura con porcentaje BCV: la deuda real vive en cuentas_por_cobrar_bcv (la
         # cuenta normal queda en saldo 0, ver emitir_factura). Sin cerrarla, el cliente
         # seguia debiendo una factura anulada y lo ya cobrado no volvia como nota de
         # credito. Se marca 'anulada' en vez de borrarla: sus pagos_cobros_bcv la
         # referencian (FK) y son historial real de caja/banco.
-        cxc_bcv = session.query(CuentaPorCobrarBCV).filter(CuentaPorCobrarBCV.id_factura == id_factura).first()
+        cxc_bcv = (
+            session.execute(
+                select(CuentaPorCobrarBCV)
+                .where(CuentaPorCobrarBCV.id_factura == id_factura)
+                .with_hint(CuentaPorCobrarBCV, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
+                .execution_options(populate_existing=True)
+            )
+            .scalars()
+            .first()
+        )
         if cxc_bcv is not None:
             monto_pagado_bcv = (
                 session.query(func.coalesce(func.sum(PagoCobroBCV.monto), 0))
@@ -1097,9 +1279,33 @@ class VentaService:
             cxc_bcv.estado = "anulada"
             cxc_bcv.saldo_pendiente = Decimal("0.00")
 
+        # Snapshot del detalle ANTES de borrarlo: el DELETE dispara los triggers que
+        # reponen el stock y recalculan el total, y la factura anulada queda sin lineas.
+        # obtener_factura() las reconstruye desde factura.detalle_anulado para que el
+        # detalle se pueda consultar igual, solo informativo (ver migrations/0118).
+        detalles_borrados = (
+            session.query(FacturaDetalle)
+            .options(joinedload(FacturaDetalle.producto))
+            .filter(FacturaDetalle.id_factura == id_factura)
+            .all()
+        )
+        factura.detalle_anulado = json.dumps(
+            [
+                {
+                    "cod_producto": d.producto.cod_producto if d.producto else None,
+                    "nombre_producto": d.producto.nombre_producto if d.producto else "Producto eliminado",
+                    "tipo_venta": d.tipo_venta,
+                    "cantidad_producto": str(d.cantidad_producto),
+                    "precio_unitario": str(d.precio_unitario),
+                    "observaciones_item": d.observaciones_item,
+                }
+                for d in detalles_borrados
+            ],
+            ensure_ascii=False,
+        )
         session.query(FacturaDetalle).filter(FacturaDetalle.id_factura == id_factura).delete(synchronize_session=False)
         if cxc is not None:
-            if monto_pagado > 0:
+            if monto_pagado > 0 or tiene_historia:
                 cxc.estado = "anulada"
                 cxc.saldo_pendiente = Decimal("0.00")
             else:
@@ -1161,6 +1367,13 @@ class VentaService:
                 "numero_factura": factura.numero_factura,
                 "motivo": motivo,
                 "nota_credito_generada": numero_nota_credito,
+                "saldo_a_favor_repuesto": (
+                    [
+                        {"numero_nota_credito": r["numero_nota_credito"], "monto": str(r["monto"])}
+                        for r in saldo_a_favor_repuesto
+                    ]
+                    or None
+                ),
             },
         )
         return factura
@@ -1394,6 +1607,10 @@ class VentaService:
             .filter(FacturaDetalle.id_factura == id_factura)
             .all()
         )
+        if not detalles and factura.estado_factura == "ANULADA" and factura.detalle_anulado:
+            # La anulacion borro las lineas (repone stock); se muestran las del snapshot
+            # JSON como informativas -- mismos atributos que lee el detalle/PDF.
+            detalles = _detalles_desde_snapshot(factura.detalle_anulado)
 
         # Nota de credito que esta factura genero al anularse (si la hubo) -- a lo sumo
         # una por factura (anular_factura crea una sola, ver NotaCreditoService). Se
@@ -1410,10 +1627,17 @@ class VentaService:
             "metodo_pago": metodo_pago,
             "pagos": pagos_cobro,
             "nota_credito": nota_credito,
+            # De que notas (y desde cuando) salio el saldo a favor que se le aplico, y lo que le queda por pagar.
+            "saldo_a_favor_aplicado": consultar_aplicaciones_cliente(
+                session, ids_factura=[id_factura], incluir_revertidas=True
+            ),
+            "saldo_pendiente": _saldo_por_cobrar(session, id_factura, cxc),
         }
 
     @staticmethod
-    def consultar_limite_disponible(session: Session, id_cliente: int, id_usuario: int | None = None) -> dict:
+    def consultar_limite_disponible(
+        session: Session, id_cliente: int, id_usuario: int | None = None, es_bcv: bool = False
+    ) -> dict:
         """Para bloqueo visual proactivo en la UI (factura_form_dialog.py): cuanto puede
         cargarsele todavia a este cliente ANTES de armar/emitir la factura, sin duplicar
         la logica real de emitir_factura (misma consulta via _deuda_pendiente_cliente).
@@ -1431,9 +1655,15 @@ class VentaService:
 
         limite_credito = cliente.limite_credito if cliente.limite_credito is not None else Decimal("0.00")
         deuda_actual = _deuda_pendiente_cliente(session, id_cliente)
+        notas = NotaCreditoService.resumen_saldo_a_favor(
+            session, NotaCreditoService.notas_con_saldo(session, id_cliente, es_bcv=es_bcv)
+        )
         return {
             "limite_credito": limite_credito,
             "deuda_actual": deuda_actual,
             "disponible": limite_credito - deuda_actual,
+            # El de la cartera indicada: se aplica solo a toda factura a credito de esa cartera (ver emitir_factura).
+            "saldo_a_favor": sum((nota["saldo"] for nota in notas), Decimal("0.00")),
+            "notas_a_favor": notas,
             "elegible_credito": (cliente.dias_credito or 0) > 0,
         }

@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -44,6 +43,7 @@ from app.services.usuarios import UsuarioService
 from app.services.vendedores import VendedorService
 from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.carga_asincrona import CargaAsincronaMixin
+from app.ui.confirmacion import Resumen, confirmar_operacion, monto_usd
 from app.ui.factura_detalle_dialog import FacturaDetalleDialog, tarea_cargar_factura
 from app.ui.message_box import MessageBox
 from app.ui.pago_linea_dialog import METODOS_PAGO, METODOS_QUE_REQUIEREN_CAJA
@@ -70,6 +70,7 @@ from app.ui.styles import (
     COLOR_WHITE,
     FONT_FAMILY,
     ICON_CHEVRON_DOWN_URL,
+    SEARCH_QSS,
     TABLE_QSS,
     EstadoBadge,
     alinear_encabezados,
@@ -96,15 +97,25 @@ ESTADOS_FILTRO = [
     ("Pagada", "pagada"),
 ]
 
-LIMITE_CATALOGO = 60
+LIMITE_CATALOGO = 80
 
 
-def _tarea_exportar_excel(session, ruta: str, encabezados: list[str], filas: list[list], config_empresa) -> str:
+def _tarea_exportar_excel(
+    session, ruta: str, encabezados: list[str], filas: list[list], config_empresa, total_row=None, total_label=None
+) -> str:
     """Corre en un QThread (ver QueryWorker) para no bloquear la ventana mientras
     openpyxl genera el archivo -- `session` no se usa (config_empresa ya se resolvio
     de forma sincrona antes de lanzar el worker), pero es parte del contrato de
     QueryWorker.run()."""
-    exportar_excel(ruta, encabezados, filas, titulo="Comisiones", config_empresa=config_empresa)
+    exportar_excel(
+        ruta,
+        encabezados,
+        filas,
+        titulo="Comisiones",
+        config_empresa=config_empresa,
+        total_row=total_row,
+        total_label=total_label,
+    )
     return ruta
 
 
@@ -116,6 +127,8 @@ def _tarea_exportar_pdf(
     filtros: dict,
     col_widths: list,
     config_empresa,
+    total_row=None,
+    total_label=None,
 ) -> str:
     exportar_pdf(
         ruta,
@@ -125,6 +138,8 @@ def _tarea_exportar_pdf(
         filtros=filtros,
         col_widths=col_widths,
         config_empresa=config_empresa,
+        total_row=total_row,
+        total_label=total_label,
     )
     return ruta
 
@@ -357,13 +372,23 @@ class PagarComisionesDialog(QDialog):
             return
         tipo_origen, id_origen = origen
 
-        respuesta = MessageBox.question(
+        if not confirmar_operacion(
             self,
-            "Confirmar pago",
-            f"¿Confirma el pago de ${float(self.monto_pendiente):,.2f} a {self.nombre_vendedor}?\n"
-            "Esta acción no se puede deshacer.",
-        )
-        if respuesta != QMessageBox.StandardButton.Yes:
+            Resumen(
+                "Confirmar pago de comisiones",
+                "Registrar pago",
+                subtitulo=self.nombre_vendedor,
+                icono="fa5s.money-bill-wave",
+                monto=("Total a pagar", monto_usd(self.monto_pendiente)),
+                datos=[
+                    ("Comisiones incluidas", len(self.ids_comision) if self.ids_comision else None),
+                    ("Método", self.metodo_combo.currentText()),
+                    ("Sale de", self.origen_combo.currentText()),
+                    ("Referencia", self.referencia_input.text().strip()),
+                ],
+                aviso="Una vez registrado, el pago no se puede anular desde el sistema.",
+            ),
+        ):
             return
 
         ocupar_boton(self.btn_pagar)
@@ -660,6 +685,19 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             h.addWidget(lbl_vendedor)
             h.addWidget(self.vendedor_combo)
 
+        # Busqueda por cliente sobre las filas ya cargadas (ver _poblar_tabla):
+        # matchea nombre_razon_social, sin distinguir mayusculas.
+        self.buscar_input = QLineEdit()
+        self.buscar_input.setPlaceholderText("Buscar por cliente…")
+        self.buscar_input.addAction(
+            qta.icon("fa5s.search", color=COLOR_TEXT_LIGHT),
+            QLineEdit.ActionPosition.LeadingPosition,
+        )
+        self.buscar_input.setObjectName("SearchInput")
+        self.buscar_input.setStyleSheet(SEARCH_QSS)
+        self.buscar_input.setFixedWidth(240)
+        self.buscar_input.textChanged.connect(self._busqueda_dinamica)
+
         self.estado_combo = QComboBox()
         for etiqueta, valor in ESTADOS_FILTRO:
             self.estado_combo.addItem(etiqueta, valor)
@@ -672,6 +710,8 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
         self.chk_sin_porcentaje_bcv = QCheckBox("Solo en $")
         self.chk_sin_porcentaje_bcv.setStyleSheet(f"color: {COLOR_TEXT_DARK}; font-weight: 600;")
         self.chk_sin_porcentaje_bcv.stateChanged.connect(self._aplicar_filtro_estado)
+
+        h.addWidget(self.buscar_input)
 
         self.btn_filtrar = BotonFiltros([("Estado", self.estado_combo)])
 
@@ -814,6 +854,15 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
         if self.id_vendedor_actual is not None:
             self._recargar_comisiones()
 
+    # ── Busqueda por cliente (300 ms debounce, mismo patron que el resto de paneles) ──
+
+    def _busqueda_dinamica(self) -> None:
+        if not hasattr(self, "_timer_busqueda"):
+            self._timer_busqueda = QTimer()
+            self._timer_busqueda.setSingleShot(True)
+            self._timer_busqueda.timeout.connect(self._filtrar_y_poblar)
+        self._timer_busqueda.start(300)
+
     def _aplicar_filtro_estado(self) -> None:
         # Los checkboxes son mutuamente excluyentes
         if self.chk_porcentaje_bcv.isChecked() and self.chk_sin_porcentaje_bcv.isChecked():
@@ -847,6 +896,9 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
 
     def _poblar_tabla(self, comisiones: list[ComisionFactura]) -> None:
         grupos = _agrupar_comisiones_por_factura(comisiones)
+        texto = self.buscar_input.text().strip().lower()
+        if texto:
+            grupos = [g for g in grupos if texto in (g["cliente_nombre"] or "").lower()]
         self.tabla.setRowCount(len(grupos))
         self.grupos_filtrados = grupos
         total_pendiente = Decimal("0.00")
@@ -941,10 +993,10 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
         except Exception:
             logger.exception("Fallo al abrir dialogo de pago")
         finally:
-            session.close()
             self.btn_pagar.setEnabled(True)
+            session.close()
 
-    def _datos_para_exportar(self) -> tuple[list[str], list[list]]:
+    def _datos_para_exportar(self) -> tuple[list[str], list[list], list]:
         encabezados = [
             "Factura",
             "Cliente",
@@ -968,7 +1020,19 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             ]
             for grupo in self.grupos_filtrados
         ]
-        return encabezados, filas
+        # Fila de totales al final: suma de Monto Base, Monto Venta y Comisión sobre
+        # exactamente las filas exportadas (las filtradas en pantalla).
+        total_row = [
+            "",
+            "",
+            "",
+            "",
+            float(sum((g["monto_base"] for g in self.grupos_filtrados), Decimal("0.00"))),
+            float(sum((g["monto_venta"] for g in self.grupos_filtrados), Decimal("0.00"))),
+            float(sum((g["monto_comision"] for g in self.grupos_filtrados), Decimal("0.00"))),
+            "",
+        ]
+        return encabezados, filas, total_row
 
     def _filtros_para_exportar(self) -> dict:
         filtros = {
@@ -1006,7 +1070,7 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
         finally:
             session.close()
 
-        encabezados, filas = self._datos_para_exportar()
+        encabezados, filas, total_row = self._datos_para_exportar()
         ocupar_boton(self.btn_exportar)
         self._worker_export = QueryWorker(
             self.session_factory,
@@ -1015,6 +1079,8 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             encabezados=encabezados,
             filas=filas,
             config_empresa=config_empresa,
+            total_row=total_row,
+            total_label="TOTAL",
         )
         self._worker_export.resultado.connect(self._on_exportar_ok)
         self._worker_export.error.connect(self._on_exportar_error)
@@ -1037,7 +1103,7 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
         finally:
             session.close()
 
-        encabezados, filas = self._datos_para_exportar()
+        encabezados, filas, total_row = self._datos_para_exportar()
         ocupar_boton(self.btn_exportar)
         self._worker_export = QueryWorker(
             self.session_factory,
@@ -1048,6 +1114,8 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             filtros=self._filtros_para_exportar(),
             col_widths=[1.4, 2.0, 1.0, 0.6, 1.0, 1.0, 1.0, 1.0],
             config_empresa=config_empresa,
+            total_row=total_row,
+            total_label="TOTAL",
         )
         self._worker_export.resultado.connect(self._on_exportar_ok)
         self._worker_export.error.connect(self._on_exportar_error)
@@ -1111,6 +1179,6 @@ class ComisionesPanel(CargaAsincronaMixin, MixinPermisos, QWidget):
             logger.exception("Fallo al abrir el detalle de la factura")
             MessageBox.critical(self, "Error", "No se pudo cargar el detalle de la factura.")
         finally:
+            self._abriendo_dialogo = False
             if session is not None:
                 session.close()
-            self._abriendo_dialogo = False

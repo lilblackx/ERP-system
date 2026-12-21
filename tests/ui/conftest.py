@@ -1,6 +1,6 @@
 import pytest
 from PySide6.QtCore import QCoreApplication, QSettings, QTimer
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 from app.ui import animaciones, carga_asincrona, notificaciones_leidas, permisos_ui
 from app.utils import caja_local, impresora_local, novedades_local
@@ -120,6 +120,95 @@ def _sin_cargas_iniciales_diferidas(monkeypatch):
         return _single_shot_original(msec, *args)
 
     monkeypatch.setattr(QTimer, "singleShot", staticmethod(single_shot))
+
+
+@pytest.fixture(autouse=True)
+def _sin_avisos_modales_reales(monkeypatch):
+    """Un aviso modal (exec) no lo contesta nadie en un test: el worker de xdist se queda esperando y la suite entera
+    se cuelga (paso con un error inesperado que terminaba en MessageBox.critical). Si un test llega a abrir uno, falla
+    en el acto y dice cual; el que espere un aviso parchea el metodo que corresponda."""
+    from app.ui.message_box import MessageBox
+
+    def aviso_sin_contestar(self):
+        textos = " | ".join(etiqueta.text() for etiqueta in self.findChildren(QLabel) if etiqueta.text())
+        raise AssertionError(f"Aviso modal sin contestar en un test: {self.windowTitle()}: {textos}")
+
+    monkeypatch.setattr(MessageBox, "exec", aviso_sin_contestar)
+
+
+@pytest.fixture(autouse=True)
+def _operaciones_confirmadas(monkeypatch):
+    """Toda confirmacion de la app pasa por app/ui/confirmacion.py. Los tests que ejercitan una operacion la dan por
+    confirmada; el que prueba la pregunta o la cancelacion reemplaza esta respuesta."""
+    from app.ui import confirmacion
+
+    monkeypatch.setattr(confirmacion, "_preguntar", lambda *args: True)
+
+
+@pytest.fixture(autouse=True)
+def _sin_pedido_guardado_de_otro_test():
+    """FacturaFormDialog guarda el carrito "mantenido" en un atributo de clase (vive lo que
+    la app): sin limpiarlo, el pedido de un test apareceria en el dialogo del siguiente."""
+    from app.ui.factura_form_dialog import FacturaFormDialog
+
+    FacturaFormDialog._pedido_guardado = None
+    yield
+    FacturaFormDialog._pedido_guardado = None
+
+
+@pytest.fixture(autouse=True)
+def _sin_webengine_real(monkeypatch):
+    """MapaWidget crea QWebEngineView + _MapaPage(QWebEnginePage) en su __init__ -- cada
+    instancia levanta un proceso Chromium real. En CI headless eso es la fuente de los
+    segfaults aleatorios que tumban workers de xdist (3 'node down' en gw0/gw1/gw3 en
+    corridas distintas, siempre con QtWebEngineCore cargado). Ningun test de UI
+    verifica el mapa en si: se cambian por dobles que no crean proceso de Chromium."""
+    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtWidgets import QWidget
+
+    import app.ui.mapa_widget as mw
+
+    class _PaginaFalsa(QObject):
+        renderProcessTerminated = Signal(object)
+
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+
+        def runJavaScript(self, *args, **kwargs):
+            pass
+
+    class _VistaFalsa(QWidget):
+        loadFinished = Signal(bool)
+
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+            self._pagina = None
+
+        def setPage(self, page):
+            self._pagina = page
+
+        def page(self):
+            return self._pagina
+
+        def setHtml(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(mw, "QWebEngineView", _VistaFalsa)
+    monkeypatch.setattr(mw, "_MapaPage", _PaginaFalsa)
+
+
+@pytest.fixture(autouse=True)
+def _sin_geo_http_real(monkeypatch):
+    """MapaWidget lanza HttpWorker (QThread) que hace llamadas HTTPS reales (ipwho.is,
+    Nominatim, geolocalizacion de Windows) al crearse/editarse/buscar -- en CI ese hilo
+    de fondo sin QApplication seguro hizo segfault dentro de shiboken/urllib y tumbo un
+    worker de xdist (node down al 96%). Ningun test de UI debe golpear la red: se
+    neutralizan los tres puntos de entrada que crean el worker."""
+    from app.ui.mapa_widget import MapaWidget
+
+    monkeypatch.setattr(MapaWidget, "_centrar_en_dispositivo", lambda self: None)
+    monkeypatch.setattr(MapaWidget, "_ejecutar_busqueda", lambda self, texto, aplicar_primero: None)
+    monkeypatch.setattr(MapaWidget, "_usar_ubicacion_precisa", lambda self: None)
 
 
 @pytest.fixture(autouse=True)

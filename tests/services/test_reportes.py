@@ -1,4 +1,3 @@
-import json
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -9,6 +8,7 @@ from app.db.models import (
     Auditoria,
     BancoMovimiento,
     Caja,
+    CategoriaCliente,
     ComisionFactura,
     Compra,
     CuentaPorCobrar,
@@ -24,8 +24,10 @@ from app.services.compras import CompraService
 from app.services.empresa import EmpresaService
 from app.services.inventario import PrecioService
 from app.services.nota_recepcion import NotaRecepcionService
+from app.services.notas_credito import NotaCreditoService
 from app.services.otros_movimientos import OtrosMovimientosService
 from app.services.pagos import PagoService
+from app.services.pagos_bcv import PagoBCVService
 from app.services.permisos import PermisoDenegadoError
 from app.services.reportes import ReporteService, _aplicaciones_nc_cliente
 from app.services.tesoreria import CajaService
@@ -33,6 +35,7 @@ from app.services.ventas import VentaService
 from tests.factories import (
     crear_banco,
     crear_caja,
+    crear_caja_abierta,
     crear_categoria,
     crear_cliente,
     crear_cuenta_bancaria,
@@ -48,7 +51,7 @@ from tests.factories import (
 # --- aging_cuentas_por_cobrar ------------------------------------------------------
 
 
-def _factura_a_credito(session, admin, cliente, total, fecha_vencimiento):
+def _factura_a_credito(session, admin, cliente, total, fecha_vencimiento, porcentaje_bcv=None, **extra):
     vendedor = crear_vendedor(session)
     producto = crear_producto(session, cantidad_unidad=1000)
     crear_precio_producto(session, producto, total)
@@ -66,6 +69,8 @@ def _factura_a_credito(session, admin, cliente, total, fecha_vencimiento):
             }
         ],
         fecha_vencimiento=fecha_vencimiento,
+        porcentaje_bcv=porcentaje_bcv,
+        **extra,
     )
 
 
@@ -218,7 +223,16 @@ def test_aging_clasifica_por_bucket_segun_dias_vencidos(db_session):
 
     _factura_a_credito(db_session, admin, cliente, "80.00", hoy + timedelta(days=5))  # vigente
     _factura_a_credito(db_session, admin, cliente, "50.00", hoy - timedelta(days=10))  # 1-30
-    _factura_a_credito(db_session, admin, cliente, "30.00", hoy - timedelta(days=45))  # 31-60
+    # El cliente ya tiene una vencida: la segunda a credito exige autorizacion de supervisor.
+    _factura_a_credito(
+        db_session,
+        admin,
+        cliente,
+        "30.00",
+        hoy - timedelta(days=45),  # 31-60
+        motivo_facturas_vencidas="Cliente con mora",
+        id_autorizador_facturas_vencidas=admin.id_usuario,
+    )
 
     resultado = ReporteService.aging_cuentas_por_cobrar(db_session, id_usuario=admin.id_usuario, fecha_corte=hoy)
 
@@ -270,7 +284,15 @@ def test_aging_orden_por_saldo_pendiente(db_session):
     cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
     vencimiento = date.today() - timedelta(days=5)
     _factura_a_credito(db_session, admin, cliente, "90.00", vencimiento)
-    _factura_a_credito(db_session, admin, cliente, "10.00", vencimiento)
+    _factura_a_credito(
+        db_session,
+        admin,
+        cliente,
+        "10.00",
+        vencimiento,
+        motivo_facturas_vencidas="Cliente con mora",
+        id_autorizador_facturas_vencidas=admin.id_usuario,
+    )
 
     resultado = ReporteService.aging_cuentas_por_cobrar(
         db_session, id_usuario=admin.id_usuario, orden="saldo_pendiente"
@@ -1881,6 +1903,42 @@ def test_bajo_minimo_detecta_deficit_y_ordena_desc(db_session):
     assert resultado["filas"][0]["deficit"] == Decimal("19.00")
 
 
+def test_bajo_minimo_minimo_global_en_cajas_para_todos_los_productos(db_session):
+    """minimo_cajas reemplaza el cantidad_minima de cada producto: el umbral es
+    N*cantidad_caja (unidades por caja) y, sin caja configurada, N unidades."""
+    admin = crear_usuario_admin(db_session)
+    crear_producto(
+        db_session,
+        cod_producto="CAJA12",
+        cantidad_unidad=Decimal("10.00"),
+        cantidad_caja=Decimal("12.00"),
+        cantidad_minima=Decimal("50.00"),
+    )  # su propio minimo (50) ya no manda: 1 caja = 12 und, stock 10 -> alerta
+    crear_producto(
+        db_session,
+        cod_producto="AGOTADO",
+        cantidad_unidad=Decimal("0.00"),
+        cantidad_caja=Decimal("0.00"),
+        cantidad_minima=Decimal("0.00"),
+    )  # sin caja: 1 bulto = 1 unidad, stock 0 -> agotado
+    crear_producto(
+        db_session,
+        cod_producto="HOLGADO",
+        cantidad_unidad=Decimal("20.00"),
+        cantidad_caja=Decimal("12.00"),
+        cantidad_minima=Decimal("0.00"),
+    )  # 20 >= 12 -> no alerta
+
+    resultado = ReporteService.productos_bajo_minimo(db_session, id_usuario=admin.id_usuario, minimo_cajas=Decimal("1"))
+
+    assert [f["cod_producto"] for f in resultado["filas"]] == ["CAJA12", "AGOTADO"]
+    por_codigo = {f["cod_producto"]: f for f in resultado["filas"]}
+    assert por_codigo["CAJA12"]["cantidad_minima"] == Decimal("12.00")
+    assert por_codigo["CAJA12"]["deficit"] == Decimal("2.00")
+    assert por_codigo["CAJA12"]["estado"] == "Por agotarse"
+    assert por_codigo["AGOTADO"]["estado"] == "Agotado"
+
+
 # --- productos_sin_movimiento ----------------------------------------------------------
 
 
@@ -2083,7 +2141,7 @@ def test_estado_cuenta_cliente_combina_cargo_y_abono_con_saldo_corrido(db_sessio
     assert resultado["filas"][0]["tipo"] == "Factura"
     assert resultado["filas"][0]["cargo"] == Decimal("80.00")
     assert resultado["filas"][1]["tipo"] == "Pago"
-    assert resultado["filas"][1]["abono"] == Decimal("30.00")
+    assert resultado["filas"][1]["abono"] == Decimal("-30.00")
     assert resultado["saldo_final"] == Decimal("50.00")
 
 
@@ -2129,10 +2187,157 @@ def test_estado_cuenta_cliente_abono_general_sale_como_un_solo_pago(db_session):
 
     pagos = [f for f in resultado["filas"] if f["tipo"] == "Pago"]
     assert len(pagos) == 1
-    assert pagos[0]["abono"] == Decimal("100.00")
+    assert pagos[0]["abono"] == Decimal("-100.00")
     assert pagos[0]["referencia"] == "Abono general"
     assert pagos[0]["descripcion"] == "Efectivo"
     assert resultado["saldo_final"] == Decimal("0.00")
+
+
+def test_estado_cuenta_cliente_sobreabono_muestra_el_pago_exacto_y_saldo_a_favor(db_session):
+    """El cliente pago $120 sobre una deuda de $100: la fila del abono muestra lo
+    exacto entregado ($120, no solo lo aplicado) y el saldo corrido queda en -$20,
+    que es el saldo a favor. La nota de credito del excedente no sale como fila
+    aparte (su dinero ya esta dentro del pago)."""
+    admin = crear_usuario_admin(db_session)
+    cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
+    caja = crear_caja(db_session)
+    CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+
+    _factura_a_credito(db_session, admin, cliente, "60.00", date.today() + timedelta(days=10))
+    _factura_a_credito(db_session, admin, cliente, "40.00", date.today() + timedelta(days=10))
+
+    PagoService.aplicar_abono_general_cliente(
+        db_session,
+        id_cliente=cliente.id_cliente,
+        monto_abono=Decimal("120.00"),
+        tasa_cambio=Decimal("900.00"),
+        metodo_pago="efectivo",
+        id_caja=caja.id_caja,
+        id_usuario=admin.id_usuario,
+    )
+
+    resultado = ReporteService.estado_cuenta_cliente(
+        db_session, id_usuario=admin.id_usuario, id_cliente=cliente.id_cliente
+    )
+
+    pagos = [f for f in resultado["filas"] if f["tipo"] == "Pago"]
+    assert len(pagos) == 1
+    assert pagos[0]["abono"] == Decimal("-120.00")
+    assert resultado["saldo_final"] == Decimal("-20.00")
+    assert resultado["saldo_a_favor"] == Decimal("20.00")
+    # La NC del excedente no aparece: su monto ya esta dentro del pago exacto.
+    assert [f["tipo"] for f in resultado["filas"]] == ["Factura", "Factura", "Pago"]
+
+
+def test_estado_cuenta_cliente_devolucion_de_saldo_a_favor_sale_como_cargo(db_session):
+    """Devolver parte del saldo a favor al cliente es una salida real de dinero:
+    la relacion la muestra como un cargo 'Devolución' y la nota sigue mostrando el
+    credito otorgado completo (saldo disponible + lo devuelto), no solo lo que
+    queda a favor -- si no, la devolucion contaria dos veces."""
+    admin = crear_usuario_admin(db_session)
+    cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
+    caja = crear_caja(db_session)
+    CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=Decimal("500.00"))
+    factura = _factura_a_credito(db_session, admin, cliente, "100.00", date.today() + timedelta(days=10))
+
+    nota = NotaCreditoService.crear_nota_credito_cliente(
+        db_session,
+        id_cliente=cliente.id_cliente,
+        id_factura_origen=factura.id_factura,
+        monto=Decimal("30.00"),
+        motivo="Ajuste comercial",
+        id_usuario=admin.id_usuario,
+    )
+    NotaCreditoService.devolver_nota_credito_cliente(
+        db_session,
+        id_nota_credito=nota.id_nota_credito,
+        monto=Decimal("10.00"),
+        metodo_devolucion="efectivo",
+        id_caja=caja.id_caja,
+        id_autorizador=admin.id_usuario,
+        id_usuario=admin.id_usuario,
+    )
+
+    resultado = ReporteService.estado_cuenta_cliente(
+        db_session, id_usuario=admin.id_usuario, id_cliente=cliente.id_cliente
+    )
+
+    devoluciones = [f for f in resultado["filas"] if f["tipo"] == "Devolución"]
+    assert len(devoluciones) == 1
+    assert devoluciones[0]["cargo"] == Decimal("10.00")
+    assert devoluciones[0]["abono"] == Decimal("0.00")
+    assert devoluciones[0]["referencia"] == nota.numero_nota_credito
+    notas = [f for f in resultado["filas"] if f["tipo"] == "Nota de crédito"]
+    assert len(notas) == 1
+    assert notas[0]["abono"] == Decimal("-30.00")
+    # Factura 100 - credito 30 + devolucion 10 = 80; el favor vigente es 20.
+    assert resultado["saldo_final"] == Decimal("80.00")
+    assert resultado["saldo_a_favor"] == Decimal("20.00")
+
+
+@pytest.mark.parametrize(
+    "servicio_abono",
+    [PagoService.aplicar_abono_general_cliente, PagoBCVService.aplicar_abono_general_cliente_bcv],
+    ids=["general", "bcv"],
+)
+def test_estado_cuenta_cliente_anticipo_sin_deuda_aplicado_despues_no_deja_deuda(db_session, servicio_abono):
+    """Un anticipo de un cliente sin deuda no genera lineas de pago: su dinero solo existe en la nota de credito.
+    Al aplicarla a una factura posterior, la aplicacion TIENE que contar como abono; si cuenta cero, el estado de
+    cuenta le cobra al cliente una factura que ya pago."""
+    admin = crear_usuario_admin(db_session)
+    cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
+    caja = crear_caja(db_session)
+    CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+    # El anticipo solo paga facturas de su cartera: tras un abono BCV las facturas tambien son BCV.
+    es_bcv = servicio_abono == PagoBCVService.aplicar_abono_general_cliente_bcv
+    porcentaje = Decimal("10") if es_bcv else None
+
+    servicio_abono(
+        db_session,
+        id_cliente=cliente.id_cliente,
+        monto_abono=Decimal("100.00"),
+        tasa_cambio=Decimal("900.00"),
+        metodo_pago="efectivo",
+        id_caja=caja.id_caja,
+        id_usuario=admin.id_usuario,
+    )
+    vence = date.today() + timedelta(days=10)
+    _factura_a_credito(db_session, admin, cliente, "60.00", vence, porcentaje)  # consume 60 del anticipo al emitirse
+
+    parcial = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)
+    assert parcial["saldo_final"] == Decimal("-40.00")
+    assert parcial["saldo_a_favor"] == Decimal("40.00")
+
+    _factura_a_credito(db_session, admin, cliente, "40.00", vence, porcentaje)
+
+    completo = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)
+    assert completo["saldo_final"] == Decimal("0.00")
+    assert completo["saldo_a_favor"] == Decimal("0.00")
+    assert sum(f["abono"] for f in completo["filas"]) == Decimal("-100.00")
+
+
+def test_estado_cuenta_cliente_aplicar_el_excedente_de_un_sobreabono_no_lo_cuenta_dos_veces(db_session):
+    """Cuando el abono SI tiene lineas de pago, el excedente ya esta en la fila del pago: aplicarlo no suma otro."""
+    admin = crear_usuario_admin(db_session)
+    cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
+    caja = crear_caja(db_session)
+    CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+    _factura_a_credito(db_session, admin, cliente, "100.00", date.today() + timedelta(days=10))
+    PagoService.aplicar_abono_general_cliente(
+        db_session,
+        id_cliente=cliente.id_cliente,
+        monto_abono=Decimal("120.00"),
+        tasa_cambio=Decimal("900.00"),
+        metodo_pago="efectivo",
+        id_caja=caja.id_caja,
+        id_usuario=admin.id_usuario,
+    )
+    _factura_a_credito(db_session, admin, cliente, "20.00", date.today() + timedelta(days=10))  # usa el excedente
+
+    resultado = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)
+
+    assert resultado["saldo_final"] == Decimal("0.00")
+    assert sum(f["abono"] for f in resultado["filas"]) == Decimal("-120.00")
 
 
 def test_estado_cuenta_cliente_descripcion_de_transferencia(db_session):
@@ -2161,6 +2366,34 @@ def test_estado_cuenta_cliente_descripcion_de_transferencia(db_session):
     assert len(pagos) == 1
     # $50.00 * 900 = 45.000,00 Bs
     assert pagos[0]["descripcion"] == "Bs. 45,000.00 - 900.00 - Banesco"
+
+
+def test_estado_cuenta_cliente_abono_a_cuenta_usd_solo_muestra_el_banco(db_session):
+    """Un abono a cuenta en dolares se recibio en USD: la descripcion no lleva el
+    formato 'Bs. <monto> - <tasa>', solo el banco destino."""
+    admin = crear_usuario_admin(db_session)
+    cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
+    banco = crear_banco(db_session, nombre_banco="Banesco USD")
+    cuenta = crear_cuenta_bancaria(db_session, banco=banco, moneda="USD")
+    _factura_a_credito(db_session, admin, cliente, "100.00", date.today() + timedelta(days=10))
+
+    PagoService.aplicar_abono_general_cliente(
+        db_session,
+        id_cliente=cliente.id_cliente,
+        monto_abono=Decimal("50.00"),
+        tasa_cambio=Decimal("900.00"),
+        metodo_pago="zelle",
+        id_cuenta_bancaria=cuenta.id_cuenta,
+        id_usuario=admin.id_usuario,
+    )
+
+    resultado = ReporteService.estado_cuenta_cliente(
+        db_session, id_usuario=admin.id_usuario, id_cliente=cliente.id_cliente
+    )
+
+    pagos = [f for f in resultado["filas"] if f["tipo"] == "Pago"]
+    assert len(pagos) == 1
+    assert pagos[0]["descripcion"] == "Banesco USD"
 
 
 def test_estado_cuenta_cliente_abono_general_bcv_sale_como_un_solo_pago(db_session):
@@ -2203,7 +2436,7 @@ def test_estado_cuenta_cliente_abono_general_bcv_sale_como_un_solo_pago(db_sessi
     assert db_session.query(PagoCobroBCV).count() == 2
     pagos = [f for f in resultado["filas"] if f["tipo"] == "Pago"]
     assert len(pagos) == 1
-    assert pagos[0]["abono"] == abono
+    assert pagos[0]["abono"] == -abono
     assert pagos[0]["referencia"] == "Abono general BCV"
     assert pagos[0]["descripcion"] == "Efectivo"
 
@@ -2241,7 +2474,7 @@ def test_estado_cuenta_cliente_dos_lineas_de_pago_de_una_factura_no_son_abono_ge
 
     pagos = [f for f in resultado["filas"] if f["tipo"] == "Pago"]
     assert len(pagos) == 1
-    assert pagos[0]["abono"] == Decimal("100.00")
+    assert pagos[0]["abono"] == Decimal("-100.00")
     assert pagos[0]["referencia"] == factura.numero_factura
 
 
@@ -2321,10 +2554,12 @@ def test_estado_cuenta_cliente_factura_anulada_con_pago_se_marca_como_anulada(db
     )
 
     filas = resultado["filas"]
-    assert [f["tipo"] for f in filas] == ["Factura", "Pago"]
+    assert [f["tipo"] for f in filas] == ["Factura", "Pago", "Nota de crédito"]
     assert filas[0]["referencia"] == f"{factura.numero_factura} (anulada)"
     assert "anulada" in filas[0]["descripcion"].lower()
-    assert resultado["saldo_final"] == Decimal("0.00")
+    # El pago de $30 quedo como nota de credito: saldo corrido negativo = saldo a favor.
+    assert filas[2]["abono"] == Decimal("-30.00")
+    assert resultado["saldo_final"] == Decimal("-30.00")
 
 
 def test_estado_cuenta_cliente_factura_conciliada_con_banco_muestra_el_total_y_la_conciliacion(db_session):
@@ -2352,7 +2587,7 @@ def test_estado_cuenta_cliente_factura_conciliada_con_banco_muestra_el_total_y_l
     filas = resultado["filas"]
     assert [(f["tipo"], f["cargo"], f["abono"]) for f in filas] == [
         ("Factura", Decimal("100.00"), Decimal("0.00")),
-        ("Conciliación", Decimal("0.00"), Decimal("40.00")),
+        ("Conciliación", Decimal("0.00"), Decimal("-40.00")),
     ]
     assert resultado["saldo_final"] == Decimal("60.00")
 
@@ -2429,40 +2664,44 @@ def test_estado_cuenta_cliente_sin_contado_oculta_la_venta_y_su_pago_y_deja_los_
     assert con["incluir_contado"] is True and sin["incluir_contado"] is False
 
 
-def _aplicacion_nc(session, admin, id_factura_destino, monto="5.00", detalle=None):
-    session.add(
-        Auditoria(
+def _facturas_con_nc_aplicada(db, admin, cantidad, monto="5.00"):
+    """`cantidad` facturas a credito de un mismo cliente, cada una con una nota de credito aplicada por `monto`.
+    Devuelve (cliente, [facturas])."""
+    from app.services.notas_credito import NotaCreditoService
+
+    cliente = crear_cliente(db, limite_credito=Decimal("100000.00"))
+    facturas = []
+    for _ in range(cantidad):
+        factura = _factura_a_credito(db, admin, cliente, "70.00", date.today() + timedelta(days=10))
+        nota = NotaCreditoService.crear_nota_credito_cliente(
+            db,
+            id_cliente=cliente.id_cliente,
+            id_factura_origen=factura.id_factura,
+            monto=Decimal(monto),
+            motivo="Ajuste",
             id_usuario=admin.id_usuario,
-            accion="APLICACION_NOTA_CREDITO_CLIENTE",
-            modulo="NOTAS_CREDITO",
-            detalle=(
-                detalle
-                if detalle is not None
-                else json.dumps(
-                    {"numero_nota_credito": "NC-1", "id_factura_destino": id_factura_destino, "monto": monto}
-                )
-            ),
-            fecha_evento=datetime.now(),
         )
-    )
+        NotaCreditoService.aplicar_nota_credito_cliente(
+            db, nota.id_nota_credito, factura.id_factura, Decimal(monto), admin.id_usuario
+        )
+        facturas.append(factura)
+    return cliente, facturas
 
 
-def test_las_aplicaciones_de_nc_se_filtran_por_factura_en_la_base_y_toleran_detalles_rotos(db_session):
+def test_las_aplicaciones_de_nc_se_filtran_por_factura_en_la_base(db_session):
     admin = crear_usuario_admin(db_session)
-    _aplicacion_nc(db_session, admin, 101)
-    _aplicacion_nc(db_session, admin, 102)
-    _aplicacion_nc(db_session, admin, 1010)  # "1010" no es "101": el filtro compara el id completo
-    _aplicacion_nc(db_session, admin, 0, detalle="esto no es json")
-    _aplicacion_nc(db_session, admin, 0, detalle=json.dumps({"numero_nota_credito": "NC-2"}))  # sin factura destino
-    db_session.commit()
+    _cliente, (f1, f2, f3) = _facturas_con_nc_aplicada(db_session, admin, 3)
 
-    solo_101 = _aplicaciones_nc_cliente(db_session, ids_factura=[101])
-    varias = _aplicaciones_nc_cliente(db_session, ids_factura=[101, 102])
+    solo_una = _aplicaciones_nc_cliente(db_session, ids_factura=[f1.id_factura])
+    varias = _aplicaciones_nc_cliente(db_session, ids_factura=[f1.id_factura, f2.id_factura])
+    todas = _aplicaciones_nc_cliente(db_session)
 
-    assert [a["id_factura"] for a in solo_101] == [101]
-    assert sorted(a["id_factura"] for a in varias) == [101, 102]
+    assert [a["id_factura"] for a in solo_una] == [f1.id_factura]
+    assert sorted(a["id_factura"] for a in varias) == sorted([f1.id_factura, f2.id_factura])
+    assert sorted(a["id_factura"] for a in todas) == sorted([f1.id_factura, f2.id_factura, f3.id_factura])
     assert _aplicaciones_nc_cliente(db_session, ids_factura=[]) == []
-    assert _aplicaciones_nc_cliente(db_session, ids_factura=[999]) == []
+    assert _aplicaciones_nc_cliente(db_session, ids_factura=[999_999_999]) == []
+    assert solo_una[0]["monto"] == Decimal("5.00") and solo_una[0]["numero_nota_credito"].startswith("NC-")
 
 
 def test_las_aplicaciones_de_nc_se_piden_por_lotes_si_son_muchas_facturas(db_session, monkeypatch):
@@ -2470,13 +2709,39 @@ def test_las_aplicaciones_de_nc_se_piden_por_lotes_si_son_muchas_facturas(db_ses
 
     monkeypatch.setattr(reportes, "_TAMANO_LOTE_IN", 2)
     admin = crear_usuario_admin(db_session)
-    for id_factura in (1, 2, 3, 4, 5):
-        _aplicacion_nc(db_session, admin, id_factura)
+    _cliente, facturas = _facturas_con_nc_aplicada(db_session, admin, 5)
+
+    aplicaciones = _aplicaciones_nc_cliente(db_session, ids_factura=[f.id_factura for f in facturas])
+
+    assert sorted(a["id_factura"] for a in aplicaciones) == sorted(f.id_factura for f in facturas)  # todos los lotes
+
+
+def test_las_aplicaciones_de_nc_se_filtran_por_fecha(db_session):
+    admin = crear_usuario_admin(db_session)
+    _cliente, (factura,) = _facturas_con_nc_aplicada(db_session, admin, 1)
+    # La fecha de la aplicacion la pone SQL Server (GETDATE()): se compara con SU reloj, no con el de Python.
+    ahora = db_session.execute(text("SELECT GETDATE()")).scalar()
+
+    assert len(_aplicaciones_nc_cliente(db_session, desde=ahora - timedelta(minutes=5))) == 1
+    assert _aplicaciones_nc_cliente(db_session, desde=ahora + timedelta(minutes=5)) == []
+    assert len(_aplicaciones_nc_cliente(db_session, hasta=ahora + timedelta(minutes=5))) == 1
+    assert _aplicaciones_nc_cliente(db_session, hasta=ahora - timedelta(minutes=5)) == []
+    assert factura is not None
+
+
+def test_el_estado_de_cuenta_no_depende_de_la_bitacora_de_auditoria(db_session):
+    """Antes las notas aplicadas se leian de un evento de Auditoria: borrarlo o dañarlo cambiaba el estado de cuenta.
+    Ahora salen de su propia tabla."""
+    admin = crear_usuario_admin(db_session)
+    cliente, _facturas = _facturas_con_nc_aplicada(db_session, admin, 1, monto="30.00")
+    antes = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)
+
+    db_session.query(Auditoria).filter(Auditoria.accion == "APLICACION_NOTA_CREDITO_CLIENTE").delete()
     db_session.commit()
+    despues = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)
 
-    aplicaciones = _aplicaciones_nc_cliente(db_session, ids_factura=[1, 2, 3, 4, 5])
-
-    assert sorted(a["id_factura"] for a in aplicaciones) == [1, 2, 3, 4, 5]  # las de todos los lotes
+    assert [f["tipo"] for f in antes["filas"]] == ["Factura", "Nota de crédito"]
+    assert despues["filas"] == antes["filas"] and despues["saldo_final"] == antes["saldo_final"] == Decimal("40.00")
 
 
 def test_estado_cuenta_cliente_sin_anuladas_oculta_la_factura_anulada_y_sus_pagos_y_deja_los_saldos(db_session):
@@ -2495,13 +2760,21 @@ def test_estado_cuenta_cliente_sin_anuladas_oculta_la_factura_anulada_y_sus_pago
         db_session, id_usuario=admin.id_usuario, id_cliente=cliente.id_cliente, incluir_anuladas=False
     )
 
+    # La anulacion deja una nota de credito con saldo a favor: sale como fila
+    # informativa en ambos reportes (no es parte de la factura anulada).
+    nc = db_session.query(NotaCreditoCliente).filter_by(id_cliente=cliente.id_cliente).one()
     assert {f["referencia"] for f in con["filas"]} == {
         viva.numero_factura,
         f"{anulada.numero_factura} (anulada)",
         anulada.numero_factura,
+        nc.numero_nota_credito,
     }
-    assert [(f["tipo"], f["referencia"]) for f in sin["filas"]] == [("Factura", viva.numero_factura)]
-    assert (con["saldo_final"], sin["saldo_final"]) == (Decimal("70.00"), Decimal("70.00"))
+    assert [(f["tipo"], f["referencia"]) for f in sin["filas"]] == [
+        ("Factura", viva.numero_factura),
+        ("Nota de crédito", nc.numero_nota_credito),
+    ]
+    # 70 (factura viva) + 30 (cargo de la anulada) - 30 (su pago) - 30 (NC a favor) = 40
+    assert (con["saldo_final"], sin["saldo_final"]) == (Decimal("40.00"), Decimal("40.00"))
     assert con["incluir_anuladas"] is True and sin["incluir_anuladas"] is False
 
 
@@ -2539,13 +2812,20 @@ def test_estado_cuenta_cliente_factura_bcv_anulada_con_pago_sale_marcada_y_sus_p
         db_session, id_usuario=admin.id_usuario, id_cliente=cliente.id_cliente, incluir_anuladas=False
     )
 
+    # La anulacion deja una nota de credito con saldo a favor: fila informativa
+    # incluso en el reporte "sin anuladas" (el saldo a favor es real).
+    nc = db_session.query(NotaCreditoCliente).filter_by(id_cliente=cliente.id_cliente).one()
     assert [(f["tipo"], f["referencia"]) for f in con["filas"]] == [
         ("Factura", f"{factura.numero_factura} (BCV) (anulada)"),
         ("Pago", f"{factura.numero_factura} (BCV)"),
+        ("Nota de crédito", nc.numero_nota_credito),
     ]
-    assert con["filas"][0]["cargo"] == con["filas"][1]["abono"] == Decimal("40.00")
-    assert con["saldo_final"] == Decimal("0.00")
-    assert sin["filas"] == [] and sin["saldo_final"] == Decimal("0.00")
+    assert con["filas"][0]["cargo"] == Decimal("40.00")
+    assert con["filas"][1]["abono"] == Decimal("-40.00")
+    # 40 (cargo) - 40 (pago) - 40 (NC a favor de la anulacion) = -40: saldo a favor.
+    assert con["saldo_final"] == Decimal("-40.00")
+    assert [(f["tipo"], f["referencia"]) for f in sin["filas"]] == [("Nota de crédito", nc.numero_nota_credito)]
+    assert sin["saldo_final"] == Decimal("-40.00")
 
 
 # --- cobros_del_periodo ---------------------------------------------------------------
@@ -2653,7 +2933,15 @@ def test_clientes_morosos_agrupa_por_cliente_y_excluye_vigentes(db_session):
     hoy = date.today()
 
     _factura_a_credito(db_session, admin, moroso, "60.00", hoy - timedelta(days=10))
-    _factura_a_credito(db_session, admin, moroso, "40.00", hoy - timedelta(days=40))
+    _factura_a_credito(
+        db_session,
+        admin,
+        moroso,
+        "40.00",
+        hoy - timedelta(days=40),
+        motivo_facturas_vencidas="Cliente con mora",
+        id_autorizador_facturas_vencidas=admin.id_usuario,
+    )
     _factura_a_credito(db_session, admin, al_dia, "99.00", hoy + timedelta(days=10))
 
     resultado = ReporteService.clientes_morosos(db_session, id_usuario=admin.id_usuario, fecha_corte=hoy)
@@ -2998,9 +3286,8 @@ def test_movimientos_caja_periodo_sin_movimientos(db_session):
 def test_movimientos_caja_periodo_filtra_por_caja_y_tipo_con_totales(db_session):
     admin = crear_usuario_admin(db_session)
     caja_a = crear_caja(db_session)
-    caja_b = crear_caja(db_session)
+    caja_b = crear_caja_abierta(db_session)
     CajaService.abrir_caja(db_session, caja_a.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
-    CajaService.abrir_caja(db_session, caja_b.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
     hoy = date.today()
 
     CajaService.registrar_movimiento_manual(
@@ -3115,11 +3402,10 @@ def test_cierre_diario_por_cajero_filtra_por_cajero(db_session):
     admin = crear_usuario_admin(db_session)
     otro_admin = crear_usuario_admin(db_session)
     caja_a = crear_caja(db_session)
-    caja_b = crear_caja(db_session)
+    crear_caja_abierta(db_session, id_usuario=otro_admin.id_usuario)
     hoy = date.today()
 
     CajaService.abrir_caja(db_session, caja_a.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
-    CajaService.abrir_caja(db_session, caja_b.id_caja, id_usuario=otro_admin.id_usuario, saldo_apertura=0)
 
     resultado = ReporteService.cierre_diario_por_cajero(
         db_session,
@@ -3722,11 +4008,10 @@ def test_libro_ventas_informa_la_cantidad_de_facturas(db_session):
 # --- auditoria de reportes (2026-11): corte historico, BCV, kardex, libro de ventas ---------------------
 
 from app.db.models import ControlDeTasa, CuentaPorCobrarBCV, FacturaVenta, PagoCobro, PagoCobroBCV  # noqa: E402
-from app.services.notas_credito import NotaCreditoService  # noqa: E402
 from app.services.pagos_bcv import PagoBCVService  # noqa: E402
 
 
-def _factura_bcv_a_credito(session, admin, cliente, total, fecha_vencimiento):
+def _factura_bcv_a_credito(session, admin, cliente, total, fecha_vencimiento, **extra):
     vendedor = crear_vendedor(session)
     producto = crear_producto(session, cantidad_unidad=1000)
     crear_precio_producto(session, producto, total)
@@ -3739,6 +4024,7 @@ def _factura_bcv_a_credito(session, admin, cliente, total, fecha_vencimiento):
         items=[{"id_producto": producto.id_producto, "cantidad": 1, "precio_unitario": str(total)}],
         fecha_vencimiento=fecha_vencimiento,
         porcentaje_bcv=Decimal("10"),
+        **extra,
     )
 
 
@@ -3892,7 +4178,15 @@ def test_clientes_morosos_incluye_la_deuda_bcv_vencida(db_session):
     cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
     hoy = date.today()
     factura = _factura_bcv_a_credito(db_session, admin, cliente, "100.00", hoy - timedelta(days=12))
-    _factura_a_credito(db_session, admin, cliente, "40.00", hoy - timedelta(days=3))
+    _factura_a_credito(
+        db_session,
+        admin,
+        cliente,
+        "40.00",
+        hoy - timedelta(days=3),
+        motivo_facturas_vencidas="Cliente con mora",
+        id_autorizador_facturas_vencidas=admin.id_usuario,
+    )
     saldo_bcv = _cuenta_bcv(db_session, factura).saldo_pendiente
 
     resultado = ReporteService.clientes_morosos(db_session, admin.id_usuario, fecha_corte=hoy)
@@ -3959,7 +4253,7 @@ def test_estado_cuenta_cliente_incluye_facturas_y_pagos_bcv(db_session):
     assert [f["tipo"] for f in resultado["filas"]] == ["Factura", "Pago"]
     assert resultado["filas"][0]["cargo"] == total_bcv
     assert resultado["filas"][0]["referencia"].endswith("(BCV)")
-    assert resultado["filas"][1]["abono"] == Decimal("25.00")
+    assert resultado["filas"][1]["abono"] == Decimal("-25.00")
     assert resultado["saldo_final"] == total_bcv - Decimal("25.00")
 
 
@@ -3979,9 +4273,65 @@ def test_estado_cuenta_cliente_muestra_las_notas_de_credito_aplicadas(db_session
 
     assert [f["tipo"] for f in resultado["filas"]] == ["Factura", "Nota de crédito"]
     assert resultado["filas"][0]["cargo"] == Decimal("100.00")  # el monto original, no el saldo tras la nota
-    assert resultado["filas"][1]["abono"] == Decimal("30.00")
+    assert resultado["filas"][1]["abono"] == Decimal("-30.00")
     assert resultado["filas"][1]["referencia"] == nota.numero_nota_credito
     assert resultado["saldo_final"] == Decimal("70.00")
+
+
+def test_estado_cuenta_cliente_cada_fila_trae_el_id_de_su_factura(db_session):
+    """La ventana del historial abre el detalle de la factura con este id: la factura, el pago de UNA factura
+    y la nota de credito aplicada deben apuntar a la factura correcta."""
+    admin = crear_usuario_admin(db_session)
+    cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
+    caja = crear_caja(db_session)
+    CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+    factura = _factura_a_credito(db_session, admin, cliente, "100.00", date.today() + timedelta(days=10))
+    cxc = db_session.query(CuentaPorCobrar).filter_by(id_factura=factura.id_factura).one()
+    PagoService.registrar_pago_cobro(
+        db_session,
+        id_cuenta_por_cobrar=cxc.id_cuenta_por_cobrar,
+        monto="30.00",
+        metodo_pago="efectivo",
+        id_caja=caja.id_caja,
+        id_usuario=admin.id_usuario,
+    )
+    nota = NotaCreditoService._crear_nota_credito_cliente(
+        db_session, cliente.id_cliente, None, "20.00", "Sobreabono", admin.id_usuario
+    )
+    db_session.commit()
+    NotaCreditoService.aplicar_nota_credito_cliente(
+        db_session, nota.id_nota_credito, factura.id_factura, "20.00", admin.id_usuario
+    )
+
+    filas = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)["filas"]
+
+    assert {f["tipo"] for f in filas} == {"Factura", "Pago", "Nota de crédito"}
+    assert all(f["id_factura"] == factura.id_factura for f in filas)
+
+
+def test_estado_cuenta_cliente_abono_general_no_apunta_a_una_sola_factura(db_session):
+    """Un abono general reparte el dinero entre varias facturas: no hay UNA factura que abrir."""
+    admin = crear_usuario_admin(db_session)
+    cliente = crear_cliente(db_session, limite_credito=Decimal("10000.00"))
+    caja = crear_caja(db_session)
+    CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+    f1 = _factura_a_credito(db_session, admin, cliente, "60.00", date.today() + timedelta(days=10))
+    f2 = _factura_a_credito(db_session, admin, cliente, "40.00", date.today() + timedelta(days=10))
+    PagoService.aplicar_abono_general_cliente(
+        db_session,
+        id_cliente=cliente.id_cliente,
+        monto_abono=Decimal("100.00"),
+        tasa_cambio=Decimal("900.00"),
+        metodo_pago="efectivo",
+        id_caja=caja.id_caja,
+        id_usuario=admin.id_usuario,
+    )
+
+    filas = ReporteService.estado_cuenta_cliente(db_session, admin.id_usuario, cliente.id_cliente)["filas"]
+
+    (pago,) = [f for f in filas if f["tipo"] == "Pago"]
+    assert pago["id_factura"] is None
+    assert {f["id_factura"] for f in filas if f["tipo"] == "Factura"} == {f1.id_factura, f2.id_factura}
 
 
 def test_kardex_incluye_el_stock_previo_al_primer_movimiento(db_session):
@@ -4532,3 +4882,255 @@ def test_proximos_vencimientos_paginado_reparte_las_filas_y_el_total_es_de_todo_
         Decimal("30.00"),
     ]  # por fecha de vencimiento
     assert all(p["total_general"] == Decimal("60.00") for p in paginas)
+
+
+# -- Notas de credito de proveedor y transferencias conciliadas: lo que se aplica DESPUES del corte --------------
+
+
+def _compra_vieja_con_nc_aplicada(db, admin, proveedor, total="200.00", nc="50.00", dias=20):
+    """Una compra a credito de hace `dias` dias con una nota de credito de proveedor aplicada HOY."""
+    hoy = date.today()
+    compra = _compra_a_credito(db, admin, proveedor, total, hoy + timedelta(days=10))
+    compra_db = db.query(Compra).filter_by(id_compra=compra.id_compra).one()
+    compra_db.fecha_emision = datetime.combine(hoy - timedelta(days=dias), time(9, 0))
+    db.commit()
+    nota = NotaCreditoService._crear_nota_credito_proveedor(
+        db, proveedor.id_proveedor, compra.id_compra, nc, "Ajuste", admin.id_usuario
+    )
+    db.commit()
+    cxp = db.query(CuentaPorPagar).filter_by(id_compra=compra.id_compra).one()
+    NotaCreditoService.aplicar_nota_credito_proveedor(db, nota.id_nota_credito, cxp.id_cuenta, nc, admin.id_usuario)
+    return compra
+
+
+def test_aging_cxp_con_corte_pasado_suma_la_nota_de_credito_aplicada_despues(db_session):
+    """Lo mismo que ya hace el aging de cuentas por cobrar: una nota aplicada hoy no existia hace 2 dias, asi que a
+    esa fecha la compra todavia debia los 200 (antes el reporte decia 150)."""
+    admin = crear_usuario_admin(db_session)
+    proveedor = crear_proveedor(db_session, limite_credito=Decimal("10000.00"))
+    hoy = date.today()
+    _compra_vieja_con_nc_aplicada(db_session, admin, proveedor)
+
+    actual = ReporteService.aging_cuentas_por_pagar(db_session, admin.id_usuario, fecha_corte=hoy)
+    pasado = ReporteService.aging_cuentas_por_pagar(db_session, admin.id_usuario, fecha_corte=hoy - timedelta(days=2))
+
+    assert actual["total_general"] == Decimal("150.00")
+    assert pasado["total_general"] == Decimal("200.00")
+
+
+def test_el_estado_de_cuenta_de_proveedor_muestra_la_nota_aplicada_como_abono(db_session):
+    """El cargo de la compra es lo que se debio ($200) y la nota un abono aparte: antes la compra salia por $150 y la
+    nota no aparecia en ninguna fila (el saldo final si cuadraba porque la nota ya habia bajado el saldo)."""
+    admin = crear_usuario_admin(db_session)
+    proveedor = crear_proveedor(db_session, limite_credito=Decimal("10000.00"))
+    _compra_vieja_con_nc_aplicada(db_session, admin, proveedor)
+
+    reporte = ReporteService.estado_cuenta_proveedor(db_session, admin.id_usuario, proveedor.id_proveedor)
+
+    assert [(f["tipo"], f["cargo"], f["abono"], f["saldo"]) for f in reporte["filas"]] == [
+        ("Compra", Decimal("200.00"), Decimal("0.00"), Decimal("200.00")),
+        ("Nota de crédito", Decimal("0.00"), Decimal("50.00"), Decimal("150.00")),
+    ]
+    assert reporte["saldo_final"] == Decimal("150.00")
+
+
+def test_aging_cxc_con_corte_pasado_suma_la_transferencia_conciliada_despues(db_session):
+    """Una transferencia conciliada baja el saldo de la factura sin ser un pago ni una nota: a una fecha anterior a la
+    conciliacion la factura todavia debia los $80 (antes el reporte decia $50)."""
+    from app.services.otros_movimientos import OtrosMovimientosService
+    from tests.factories import crear_cuenta_bancaria
+    from tests.services.test_otros_movimientos import _crear_cxc_real, _crear_partida
+
+    admin = crear_usuario_admin(db_session)
+    banco = crear_cuenta_bancaria(db_session)
+    partida = _crear_partida(db_session, banco, admin, Decimal("100.00"))
+    cxc, cliente, _ = _crear_cxc_real(db_session, Decimal("80.00"))
+    _retroceder_factura(db_session, db_session.get(FacturaVenta, cxc.id_factura), 20)
+    OtrosMovimientosService.conciliar_partida(
+        db_session, partida.id_cuenta, cliente.id_cliente, cxc.id_cuenta_por_cobrar, Decimal("30.00"), admin.id_usuario
+    )
+    hoy = date.today()
+
+    actual = ReporteService.aging_cuentas_por_cobrar(db_session, admin.id_usuario, fecha_corte=hoy)
+    pasado = ReporteService.aging_cuentas_por_cobrar(db_session, admin.id_usuario, fecha_corte=hoy - timedelta(days=2))
+
+    assert actual["total_general"] == Decimal("50.00")
+    assert pasado["total_general"] == Decimal("80.00")
+
+
+# --- ventas_bajo_precio_base --------------------------------------------------------
+
+
+def _factura_bajo_precio_base(session, admin, cliente, vendedor, items):
+    """Una factura con lineas a precio de lista y por debajo: la venta bajo lista exige
+    motivo + autorizador 'descuentos'/'crear' (igual que en test_ventas.py)."""
+    return VentaService.emitir_factura(
+        session,
+        id_cliente=cliente.id_cliente,
+        id_usuario=admin.id_usuario,
+        id_vendedor=vendedor.id_vendedor,
+        condicion_pago="contado",
+        pagos=pago_contado(session),
+        items=items,
+        motivo_descuento="Cliente frecuente",
+        id_autorizador_descuento=admin.id_usuario,
+    )
+
+
+def test_ventas_bajo_precio_base_lista_solo_lineas_bajo_el_precio_de_lista(db_session):
+    admin = crear_usuario_admin(db_session)
+    vendedor = crear_vendedor(db_session)
+    cliente = crear_cliente(db_session)
+
+    prod_bajo = crear_producto(db_session, cantidad_unidad=100)
+    crear_precio_producto(db_session, prod_bajo, "10.00")
+    prod_lista = crear_producto(db_session, cantidad_unidad=100)
+    crear_precio_producto(db_session, prod_lista, "5.00")
+    prod_unidad = crear_producto(db_session, cantidad_unidad=100, cantidad_caja=Decimal("10"))
+    crear_precio_producto(db_session, prod_unidad, "100.00")  # precio de lista del bulto
+
+    _factura_bajo_precio_base(
+        db_session,
+        admin,
+        cliente,
+        vendedor,
+        [
+            {"id_producto": prod_bajo.id_producto, "cantidad": 2, "precio_unitario": "8.00"},
+            {"id_producto": prod_lista.id_producto, "cantidad": 1, "precio_unitario": "5.00"},
+            {
+                "id_producto": prod_unidad.id_producto,
+                "cantidad": 3,
+                "precio_unitario": "9.00",
+                "tipo_venta": "unidad",
+            },
+        ],
+    )
+
+    hoy = date.today()
+    reporte = ReporteService.ventas_bajo_precio_base(
+        db_session, admin.id_usuario, hoy - timedelta(days=1), hoy + timedelta(days=1)
+    )
+
+    assert len(reporte["filas"]) == 2
+    por_producto = {f["cod_producto"]: f for f in reporte["filas"]}
+
+    fila_bulto = por_producto[prod_bajo.cod_producto]
+    assert fila_bulto["usuario"] == admin.nombre_usuario
+    assert fila_bulto["cliente"] == cliente.nombre_razon_social
+    assert fila_bulto["cantidad"] == Decimal("2")
+    assert fila_bulto["precio_base"] == Decimal("10.00")
+    assert fila_bulto["precio_venta"] == Decimal("8.00")
+    assert fila_bulto["diferencia"] == Decimal("2.00")
+    assert fila_bulto["total"] == Decimal("4.00")
+
+    # Venta por unidad: el precio base es el del bulto / unidades de la caja (100/10 = 10.00).
+    fila_unidad = por_producto[prod_unidad.cod_producto]
+    assert fila_unidad["precio_base"] == Decimal("10.00")
+    assert fila_unidad["precio_venta"] == Decimal("9.00")
+    assert fila_unidad["diferencia"] == Decimal("1.00")
+    assert fila_unidad["total"] == Decimal("3.00")
+
+    assert reporte["total_general"] == Decimal("7.00")
+
+
+def test_ventas_bajo_precio_base_filtra_por_producto_y_periodo(db_session):
+    admin = crear_usuario_admin(db_session)
+    vendedor = crear_vendedor(db_session)
+    cliente = crear_cliente(db_session)
+
+    prod_a = crear_producto(db_session, cantidad_unidad=100)
+    crear_precio_producto(db_session, prod_a, "10.00")
+    prod_b = crear_producto(db_session, cantidad_unidad=100)
+    crear_precio_producto(db_session, prod_b, "20.00")
+
+    _factura_bajo_precio_base(
+        db_session,
+        admin,
+        cliente,
+        vendedor,
+        [
+            {"id_producto": prod_a.id_producto, "cantidad": 1, "precio_unitario": "8.00"},
+            {"id_producto": prod_b.id_producto, "cantidad": 1, "precio_unitario": "15.00"},
+        ],
+    )
+
+    hoy = date.today()
+    solo_a = ReporteService.ventas_bajo_precio_base(
+        db_session, admin.id_usuario, hoy - timedelta(days=1), hoy, id_producto=prod_a.id_producto
+    )
+    assert [f["cod_producto"] for f in solo_a["filas"]] == [prod_a.cod_producto]
+
+    fuera_de_rango = ReporteService.ventas_bajo_precio_base(
+        db_session, admin.id_usuario, hoy - timedelta(days=30), hoy - timedelta(days=2)
+    )
+    assert fuera_de_rango["filas"] == []
+
+
+# --- sell_out -----------------------------------------------------------------------
+
+
+def test_sell_out_acumula_cajas_y_unidades_por_cliente_vendedor_y_tipo(db_session):
+    admin = crear_usuario_admin(db_session)
+    vendedor = crear_vendedor(db_session, nombre_vendedor="Vendedor Uno")
+    otro_vendedor = crear_vendedor(db_session, nombre_vendedor="Vendedor Dos")
+    categoria = CategoriaCliente(nombre="Minorista")
+    db_session.add(categoria)
+    db_session.commit()
+    db_session.refresh(categoria)
+    cliente = crear_cliente(
+        db_session,
+        direccion="Av. Principal",
+        id_categoria_cliente=categoria.id_categoria_cliente,
+    )
+    producto = crear_producto(db_session, cantidad_unidad=1000, cantidad_caja=Decimal("10"))
+    crear_precio_producto(db_session, producto, "50.00")  # base por unidad: 50/10 = 5.00
+
+    for vendedor_venta, items in (
+        (
+            vendedor,
+            [{"id_producto": producto.id_producto, "cantidad": 2, "precio_unitario": "50.00", "tipo_venta": "bulto"}],
+        ),
+        (
+            vendedor,
+            [{"id_producto": producto.id_producto, "cantidad": 5, "precio_unitario": "5.00", "tipo_venta": "unidad"}],
+        ),
+        (
+            otro_vendedor,
+            [{"id_producto": producto.id_producto, "cantidad": 1, "precio_unitario": "50.00", "tipo_venta": "bulto"}],
+        ),
+    ):
+        VentaService.emitir_factura(
+            db_session,
+            id_cliente=cliente.id_cliente,
+            id_usuario=admin.id_usuario,
+            id_vendedor=vendedor_venta.id_vendedor,
+            condicion_pago="contado",
+            pagos=pago_contado(db_session),
+            items=items,
+        )
+
+    reporte = ReporteService.sell_out(db_session, admin.id_usuario)
+
+    # Una fila por cliente+vendedor+tipo: el mismo cliente con dos vendedores sale dos veces.
+    assert len(reporte["filas"]) == 2
+    por_vendedor = {f["vendedor"]: f for f in reporte["filas"]}
+
+    fila = por_vendedor[vendedor.nombre_vendedor]
+    assert fila["cliente"] == cliente.nombre_razon_social
+    assert fila["rif_ci"] == cliente.identificacion_cliente
+    assert fila["direccion"] == "Av. Principal"
+    assert fila["tipo_cliente"] == "Minorista"
+    assert fila["cantidad_cajas"] == Decimal("2")
+    assert fila["cantidad_unidades"] == Decimal("5")
+
+    assert por_vendedor[otro_vendedor.nombre_vendedor]["cantidad_cajas"] == Decimal("1")
+    assert por_vendedor[otro_vendedor.nombre_vendedor]["cantidad_unidades"] == Decimal("0")
+    assert reporte["total_cajas"] == Decimal("3")
+    assert reporte["total_unidades"] == Decimal("5")
+
+    solo_otro = ReporteService.sell_out(db_session, admin.id_usuario, id_vendedor=otro_vendedor.id_vendedor)
+    assert len(solo_otro["filas"]) == 1
+    assert solo_otro["filas"][0]["vendedor"] == otro_vendedor.nombre_vendedor
+
+    sin_coincidencia = ReporteService.sell_out(db_session, admin.id_usuario, id_producto=999999)
+    assert sin_coincidencia["filas"] == []

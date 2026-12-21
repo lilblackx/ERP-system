@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSizePolicy,
     QSpacerItem,
@@ -35,12 +34,14 @@ from sqlalchemy.exc import IntegrityError
 
 from app.db.models import Inventario, ProductoPrecio, Usuario
 from app.services.categorias import CategoriaService
+from app.services.empresa import EmpresaService
 from app.services.exportacion import exportar_excel, exportar_pdf
 from app.services.inventario import PrecioService, ProductoService
 from app.services.permisos import PermisoDenegadoError
 from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.auto_refresco import AutoRefresco
 from app.ui.carga_asincrona import CargaAsincronaMixin, sesion_para_dialogo
+from app.ui.confirmacion import confirmar_operacion, resumen_cambio_de_estado
 from app.ui.message_box import MessageBox
 from app.ui.paginacion import ControlPaginacion, MixinPaginacion
 from app.ui.permisos_ui import MixinPermisos
@@ -152,9 +153,21 @@ def _tarea_exportar_productos_excel(
     filas = _filas_productos_query(session, texto, id_categoria, solo_con_stock, id_usuario)
     if conciliar:
         filas = [[fila[i] for i in _INDICES_CONCILIACION] + [""] for fila in filas]
-        exportar_excel(ruta, _COLUMNAS_CONCILIACION, filas, titulo="Conciliación de Inventario")
+        exportar_excel(
+            ruta,
+            _COLUMNAS_CONCILIACION,
+            filas,
+            titulo="Conciliación de Inventario",
+            config_empresa=EmpresaService.obtener_datos_documento(session),
+        )
     else:
-        exportar_excel(ruta, COLS_VISIBLES, filas)
+        exportar_excel(
+            ruta,
+            COLS_VISIBLES,
+            filas,
+            titulo="Inventario",
+            config_empresa=EmpresaService.obtener_datos_documento(session),
+        )
     return ruta, len(filas)
 
 
@@ -164,9 +177,21 @@ def _tarea_exportar_productos_pdf(
     filas = _filas_productos_query(session, texto, id_categoria, solo_con_stock, id_usuario)
     if conciliar:
         filas = [[fila[i] for i in _INDICES_CONCILIACION] + [""] for fila in filas]
-        exportar_pdf(ruta, "Conciliación de Inventario", _COLUMNAS_CONCILIACION, filas)
+        exportar_pdf(
+            ruta,
+            "Conciliación de Inventario",
+            _COLUMNAS_CONCILIACION,
+            filas,
+            config_empresa=EmpresaService.obtener_datos_documento(session),
+        )
     else:
-        exportar_pdf(ruta, "Inventario", COLS_VISIBLES, filas)
+        exportar_pdf(
+            ruta,
+            "Inventario",
+            COLS_VISIBLES,
+            filas,
+            config_empresa=EmpresaService.obtener_datos_documento(session),
+        )
     return ruta, len(filas)
 
 
@@ -811,12 +836,9 @@ class InventarioPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWidg
             estado_actual = producto.estado_producto or "ACTIVO"
             nuevo_estado = "INACTIVO" if estado_actual == "ACTIVO" else "ACTIVO"
 
-            respuesta = MessageBox.question(
-                self,
-                "Confirmar",
-                f"¿Cambiar el estado del producto '{producto.nombre_producto}' a {nuevo_estado}?",
-            )
-            if respuesta != QMessageBox.StandardButton.Yes:
+            if not confirmar_operacion(
+                self, resumen_cambio_de_estado("producto", producto.nombre_producto, nuevo_estado)
+            ):
                 return
 
             ProductoService.cambiar_estado(session, id_producto, nuevo_estado, id_usuario=self.usuario.id_usuario)

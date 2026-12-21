@@ -2,16 +2,26 @@
 recepciones segun lo facturado (0085), anulacion de una compra hecha desde una OC (0087) y
 enmiendas de OC por linea (0088)."""
 
-from datetime import date, timedelta
+import threading
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
 
-from app.db.models import Auditoria, CompraOCDetalle, NotaRecepcion
+from app.db.models import (
+    Auditoria,
+    CompraOCDetalle,
+    NotaDevolucion,
+    NotaDevolucionDetalle,
+    NotaRecepcion,
+    ProductoPrecio,
+)
 from app.services.compra_oc import CompraOCService
 from app.services.compras import CompraService
 from app.services.nota_recepcion import NotaRecepcionService
-from tests.factories import crear_producto, crear_proveedor, crear_usuario_admin
+from tests.factories import crear_precio_producto, crear_producto, crear_proveedor, crear_usuario_admin
 
 
 def _oc_recibida(db_session, admin, proveedor, producto, solicitada, recibida, rechazada=0, precio="5.00"):
@@ -448,3 +458,218 @@ def test_enmienda_de_fecha_sigue_siendo_de_cabecera(db_session):
     db_session.expire_all()
     assert oc.fecha_estimada_entrega == nueva_fecha
     assert oc.estado == "PENDIENTE"
+
+
+# ===== No devolver mas de lo rechazado: dos estaciones a la vez, o dos lineas en la misma nota =====
+
+
+def _total_devuelto(db_session, id_nr):
+    db_session.expire_all()
+    consulta = db_session.query(NotaDevolucionDetalle).join(
+        NotaDevolucion, NotaDevolucion.id_devolucion == NotaDevolucionDetalle.id_devolucion
+    )
+    return sum((d.cantidad_devuelta for d in consulta.filter(NotaDevolucion.id_nr == id_nr)), Decimal("0"))
+
+
+def test_devolucion_espera_a_la_que_esta_en_curso_y_no_devuelve_dos_veces(db_session, test_engine):
+    """Otra estacion tiene la recepcion bloqueada y su devolucion todavia sin confirmar: la segunda debe esperar
+    y validar contra lo ya devuelto. Sin el bloqueo leia 0 devuelto y las dos pasaban."""
+    admin = crear_usuario_admin(db_session)
+    producto = crear_producto(db_session, cantidad_unidad=0)
+    proveedor = crear_proveedor(db_session)
+    oc = _oc_recibida(db_session, admin, proveedor, producto, solicitada=10, recibida=10, rechazada=2)
+    id_nr, id_producto, id_usuario = oc.recepciones[0].id_nr, producto.id_producto, admin.id_usuario
+    db_session.commit()
+
+    fabrica = sessionmaker(bind=test_engine, autoflush=False, autocommit=False)
+    otra_estacion = fabrica()
+    resultado: dict = {}
+
+    def _devolver_en_hilo():
+        sesion = fabrica()
+        try:
+            NotaRecepcionService.crear_nota_devolucion(
+                sesion,
+                id_nr=id_nr,
+                items=[{"id_producto": id_producto, "cantidad_devuelta": 2}],
+                motivo="Producto defectuoso",
+                id_usuario=id_usuario,
+            )
+            resultado["ok"] = True
+        except Exception as e:
+            resultado["error"] = e
+        finally:
+            sesion.close()
+
+    hilo = threading.Thread(target=_devolver_en_hilo)
+    try:
+        otra_estacion.execute(
+            select(NotaRecepcion)
+            .where(NotaRecepcion.id_nr == id_nr)
+            .with_hint(NotaRecepcion, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
+        ).scalar_one()
+        devolucion = NotaDevolucion(
+            id_nr=id_nr,
+            numero_nota_devolucion="PRUEBA-OTRA",
+            fecha_devolucion=datetime.now(),
+            motivo="otra estacion",
+            cantidad_total=Decimal("2"),
+            estado="DEVUELTO",
+            id_usuario_creador=id_usuario,
+        )
+        otra_estacion.add(devolucion)
+        otra_estacion.flush()
+        otra_estacion.add(
+            NotaDevolucionDetalle(
+                id_devolucion=devolucion.id_devolucion,
+                id_producto=id_producto,
+                cantidad_devuelta=Decimal("2"),
+                precio_unitario=Decimal("5.00"),
+                total_linea=Decimal("10.00"),
+            )
+        )
+        otra_estacion.flush()
+
+        hilo.start()
+        hilo.join(timeout=3)
+        assert hilo.is_alive(), f"no espero a la devolucion en curso: {resultado}"
+
+        otra_estacion.commit()
+        hilo.join(timeout=30)
+        assert not hilo.is_alive()
+    finally:
+        otra_estacion.rollback()
+        otra_estacion.close()
+        if hilo.is_alive():
+            hilo.join(timeout=35)
+
+    assert "ok" not in resultado
+    assert isinstance(resultado["error"], ValueError)
+    assert "unidades rechazadas" in str(resultado["error"])
+    assert _total_devuelto(db_session, id_nr) == Decimal("2")
+
+
+def test_devolucion_con_el_producto_repetido_no_supera_lo_rechazado(db_session):
+    admin = crear_usuario_admin(db_session)
+    producto = crear_producto(db_session, cantidad_unidad=0)
+    proveedor = crear_proveedor(db_session)
+    oc = _oc_recibida(db_session, admin, proveedor, producto, solicitada=10, recibida=10, rechazada=3)
+    id_nr = oc.recepciones[0].id_nr
+    linea = {"id_producto": producto.id_producto, "cantidad_devuelta": 2}
+
+    with pytest.raises(ValueError, match="unidades rechazadas"):
+        NotaRecepcionService.crear_nota_devolucion(
+            db_session, id_nr=id_nr, items=[linea, dict(linea)], motivo="x", id_usuario=admin.id_usuario
+        )
+
+    db_session.rollback()
+    assert _total_devuelto(db_session, id_nr) == Decimal("0")
+
+
+# ===== Costo y precios de venta capturados en la OC (se vuelcan al producto) =====
+
+
+def _precio_de(db_session, producto):
+    return db_session.query(ProductoPrecio).filter_by(id_producto=producto.id_producto).one()
+
+
+def test_crear_oc_actualiza_costo_y_precios_del_producto(db_session):
+    admin = crear_usuario_admin(db_session)
+    producto = crear_producto(db_session, costo_producto=Decimal("10.00"))
+    crear_precio_producto(db_session, producto, "20.00")
+    proveedor = crear_proveedor(db_session)
+
+    CompraOCService.crear_oc(
+        db_session,
+        id_proveedor=proveedor.id_proveedor,
+        items=[
+            {
+                "id_producto": producto.id_producto,
+                "cantidad_solicitada": 5,
+                "precio_unitario": "7.50",
+                "precios_venta": {"precio_1": "15.00", "precio_2": "16.00", "precio_3": None},
+            }
+        ],
+        id_usuario=admin.id_usuario,
+    )
+
+    db_session.refresh(producto)
+    assert producto.costo_producto == Decimal("7.50")
+    precio = _precio_de(db_session, producto)
+    assert float(precio.precio_1) == pytest.approx(15.0)
+    assert float(precio.precio_2) == pytest.approx(16.0)
+    # precio_3 venia sin valor (NULL/0) en la fila: un None capturado lo conserva.
+    assert not precio.precio_3
+
+
+def test_crear_oc_sin_precios_solo_actualiza_costo(db_session):
+    admin = crear_usuario_admin(db_session)
+    producto = crear_producto(db_session, costo_producto=Decimal("10.00"))
+    crear_precio_producto(db_session, producto, "20.00")
+    proveedor = crear_proveedor(db_session)
+
+    CompraOCService.crear_oc(
+        db_session,
+        id_proveedor=proveedor.id_proveedor,
+        items=[
+            {
+                "id_producto": producto.id_producto,
+                "cantidad_solicitada": 2,
+                "precio_unitario": "8.00",
+                "precios_venta": {"precio_1": None, "precio_2": None, "precio_3": None},
+            }
+        ],
+        id_usuario=admin.id_usuario,
+    )
+
+    db_session.refresh(producto)
+    assert producto.costo_producto == Decimal("8.00")
+    precio = _precio_de(db_session, producto)
+    assert float(precio.precio_1) == pytest.approx(20.0)
+
+
+def test_crear_oc_crea_fila_de_precio_si_el_producto_no_tenia(db_session):
+    admin = crear_usuario_admin(db_session)
+    producto = crear_producto(db_session, costo_producto=Decimal("4.00"))
+    proveedor = crear_proveedor(db_session)
+
+    CompraOCService.crear_oc(
+        db_session,
+        id_proveedor=proveedor.id_proveedor,
+        items=[
+            {
+                "id_producto": producto.id_producto,
+                "cantidad_solicitada": 1,
+                "precio_unitario": "5.00",
+                "precios_venta": {"precio_1": "9.00"},
+            }
+        ],
+        id_usuario=admin.id_usuario,
+    )
+
+    precio = _precio_de(db_session, producto)
+    assert precio.tipo_precio == "UNICO"
+    assert float(precio.precio_1) == pytest.approx(9.0)
+    # porcentaje_ganancia = (precio_1 - costo) / costo * 100 con el costo nuevo (5.00).
+    assert float(precio.porcentaje_ganancia) == pytest.approx(80.0)
+
+
+def test_crear_oc_con_precios_exige_precio_1_en_producto_sin_precio(db_session):
+    admin = crear_usuario_admin(db_session)
+    producto = crear_producto(db_session)
+    proveedor = crear_proveedor(db_session)
+
+    with pytest.raises(ValueError, match="Precio 1"):
+        CompraOCService.crear_oc(
+            db_session,
+            id_proveedor=proveedor.id_proveedor,
+            items=[
+                {
+                    "id_producto": producto.id_producto,
+                    "cantidad_solicitada": 1,
+                    "precio_unitario": "5.00",
+                    "precios_venta": {"precio_2": "9.00"},
+                }
+            ],
+            id_usuario=admin.id_usuario,
+        )

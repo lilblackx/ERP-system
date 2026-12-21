@@ -1,7 +1,7 @@
 """Dialogo de cierre de turno de caja: arqueo (movimientos del turno + saldo calculado)
 seguido de la confirmacion que dispara CajaService.cerrar_caja(). Simetrico a
 CajaAperturaDialog (app/ui/caja_apertura_dialog.py) pero sin el paso de reautenticacion --
-CajasPanel ya exige estar logueado como ADMIN para llegar aqui (_require_admin en el
+CajasPanel ya exige rol ADMIN o CAJERO para llegar aqui (_require_admin_o_cajero en el
 servicio es la barrera real, esto es solo UX)."""
 
 import logging
@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -30,6 +29,7 @@ from app.db.models import Caja
 from app.services.empresa import EmpresaService
 from app.services.permisos import PermisoDenegadoError
 from app.services.tesoreria import CajaService
+from app.ui.confirmacion import Resumen, confirmar_operacion, monto_usd
 from app.ui.corte_caja_pdf import generar_pdf_corte_caja, imprimir_corte_caja
 from app.ui.message_box import MessageBox
 from app.ui.numeric_inputs import NumericFieldType, NumericLineEdit
@@ -259,8 +259,8 @@ class CajaCierreDialog(QDialog):
         return col, lbl_valor
 
     def _make_tabla_movimientos(self) -> QTableWidget:
-        self.tabla = QTableWidget(0, 4)
-        self.tabla.setHorizontalHeaderLabels(["Fecha", "Tipo", "Descripción", "Monto"])
+        self.tabla = QTableWidget(0, 5)
+        self.tabla.setHorizontalHeaderLabels(["Fecha", "Tipo", "Descripción", "Monto", "Usuario"])
         self.tabla.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.tabla.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tabla.setAlternatingRowColors(True)
@@ -271,6 +271,7 @@ class CajaCierreDialog(QDialog):
         self.tabla.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.tabla.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.tabla.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.tabla.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.tabla.setWordWrap(True)  # Permitir ajuste de texto
         self.tabla.setStyleSheet(TABLE_QSS)
         aplicar_sombra(self.tabla)
@@ -281,6 +282,7 @@ class CajaCierreDialog(QDialog):
                 1: Qt.AlignmentFlag.AlignLeft,
                 2: Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
                 3: Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop,
+                4: Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
             },
         )
         return self.tabla
@@ -319,6 +321,9 @@ class CajaCierreDialog(QDialog):
             item_monto = QTableWidgetItem(f"$ {mov.monto_movimiento or 0:,.2f}")
             item_monto.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.tabla.setItem(fila, 3, item_monto)
+
+            creador = mov.creador
+            self.tabla.setItem(fila, 4, QTableWidgetItem(creador.nombre_usuario if creador else "—"))
 
             # Ajustar altura de la fila para mostrar toda la descripción
             self.tabla.resizeRowToContents(fila)
@@ -405,21 +410,26 @@ class CajaCierreDialog(QDialog):
         monto_fisico = self.monto_fisico_input.get_value() or Decimal("0.00")
         diferencia = monto_fisico - self.saldo_calculado
 
-        mensaje_confirmacion = (
-            "Esta acción cierra el turno y fija el saldo de cierre mostrado arriba.\n"
-            "No se puede deshacer desde la aplicación. ¿Confirma el cierre?"
-        )
-
+        resultado = "Sin diferencia"
         if abs(diferencia) >= Decimal("0.01"):
             tipo_dif = "sobrante" if diferencia > 0 else "faltante"
-            mensaje_confirmacion += f"\n\nHay una diferencia de ${abs(diferencia):,.2f} ({tipo_dif})."
+            resultado = f"${abs(diferencia):,.2f} ({tipo_dif})"
 
-        respuesta = MessageBox.question(
+        if not confirmar_operacion(
             self,
-            "Confirmar cierre de turno",
-            mensaje_confirmacion,
-        )
-        if respuesta != QMessageBox.StandardButton.Yes:
+            Resumen(
+                "Confirmar cierre de turno",
+                "Cerrar turno",
+                subtitulo=self.caja.nombre_caja or "",
+                icono="fa5s.lock",
+                datos=[
+                    ("Saldo calculado", monto_usd(self.saldo_calculado)),
+                    ("Efectivo contado", monto_usd(monto_fisico)),
+                    ("Diferencia", resultado),
+                ],
+                aviso="Se cierra el turno y se fija su saldo de cierre. No se puede deshacer desde la aplicación.",
+            ),
+        ):
             return
 
         try:

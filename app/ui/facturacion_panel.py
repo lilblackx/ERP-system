@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSizePolicy,
     QSpacerItem,
@@ -42,6 +41,7 @@ from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.auto_refresco import AutoRefresco
 from app.ui.caja_apertura_dialog import CajaAperturaDialog
 from app.ui.carga_asincrona import CargaAsincronaMixin
+from app.ui.confirmacion import Resumen, confirmar_operacion, monto_usd
 from app.ui.devolver_nota_credito_dialog import DevolverNotaCreditoDialog
 from app.ui.factura_detalle_dialog import FacturaDetalleDialog, tarea_cargar_factura
 from app.ui.factura_form_dialog import FacturaFormDialog
@@ -235,6 +235,35 @@ def _tarea_cargar_facturas(session, id_carga: int, **filtros) -> dict:
         return {"id_carga": id_carga, "sin_permiso": True}
 
 
+def _resumen_anular_factura(session_factory, id_factura: int, motivo: str) -> Resumen:
+    subtitulo, total = "", None
+    session = session_factory()
+    try:
+        factura = session.get(FacturaVenta, id_factura)
+        if factura is not None:
+            cliente = factura.cliente.nombre_razon_social if factura.cliente else None
+            subtitulo = " · ".join(filter(None, [factura.numero_factura, cliente]))
+            total = monto_usd(factura.total_venta - (factura.monto_descuento or 0) + (factura.monto_iva or 0))
+    except Exception:  # sin estos datos igual se puede confirmar: la anulacion valida por su cuenta
+        logger.warning("No se pudo leer la factura %s para el resumen de anulacion", id_factura, exc_info=True)
+    finally:
+        session.close()
+    return Resumen(
+        "Anular factura",
+        "Anular factura",
+        subtitulo=subtitulo,
+        icono="fa5s.ban",
+        datos=[("Total de la factura", total), ("Motivo", motivo)],
+        efectos=[
+            ("fa5s.boxes", "El stock vendido vuelve al inventario."),
+            ("fa5s.file-invoice-dollar", "Lo que el cliente haya pagado queda como nota de crédito a su favor."),
+            ("fa5s.undo", "El saldo a favor que se le aplicó vuelve a la nota de la que salió."),
+        ],
+        aviso="La anulación no se puede deshacer.",
+        peligro=True,
+    )
+
+
 class FacturacionPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWidget):
     """Panel principal del módulo Facturación: listado de facturas con búsqueda por
     número, filtro por estado/condición de pago, paginación, emisión de nuevas
@@ -306,8 +335,8 @@ class FacturacionPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWid
         # Solo actualiza el badge "Caja abierta"/"Sin caja abierta" -- NO ofrece abrir
         # turno aca (ofrecer_apertura=False). Antes se lanzaba CajaAperturaDialog cada
         # vez que se entraba al modulo mientras no hubiera ninguna caja abierta: un
-        # cajero sin rol ADMIN (que ya no puede abrir turnos, ver CajaService.
-        # _require_admin) quedaba interrumpido por ese modal cada vez que volvia a la
+        # cajero sin permiso de apertura (rol distinto de ADMIN/CAJERO, ver
+        # CajaService._require_admin_o_cajero) quedaba interrumpido por ese modal cada vez que volvia a la
         # pestana sin poder resolverlo el mismo -- solo cancelarlo (hallazgo #4 de la
         # auditoria de facturacion). El gate real sigue intacto: nueva_factura() pide
         # la apertura explicitamente (ofrecer_apertura=True) recien cuando hace falta
@@ -701,11 +730,10 @@ class FacturacionPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWid
                 # _disparar_impresion_automatica.
                 if id_factura is not None:
                     self._disparar_impresion_automatica(id_factura)
-                MessageBox.information(
-                    self,
-                    "Factura emitida",
-                    f"Factura {numero_factura} emitida con éxito.",
-                )
+                mensaje = f"Factura {numero_factura} emitida con éxito."
+                if dialogo.aviso_saldo_favor:
+                    mensaje += f"\n\n{dialogo.aviso_saldo_favor}"
+                MessageBox.information(self, "Factura emitida", mensaje)
         except PermisoDenegadoError:
             MessageBox.warning(self, "Sin permiso", "No tienes permiso para emitir facturas.")
         except Exception:
@@ -714,8 +742,8 @@ class FacturacionPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWid
             if factura_emitida is None:
                 MessageBox.critical(self, "Error", "No se pudo emitir la factura.")
         finally:
-            session.close()
             self.btn_nueva_factura.setEnabled(True)
+            session.close()
 
     def _disparar_impresion_automatica(self, id_factura: int) -> None:
         """Agenda la impresion en el hilo de GUI (QTimer.singleShot(0)) para que corra
@@ -778,9 +806,9 @@ class FacturacionPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWid
             logger.exception("Fallo al abrir el detalle de la factura")
             MessageBox.critical(self, "Error", "No se pudo cargar el detalle de la factura.")
         finally:
+            self._abriendo_dialogo = False
             if session is not None:
                 session.close()
-            self._abriendo_dialogo = False
 
     def anular_factura_seleccionada(self) -> None:
         if not self._exigir_permiso("eliminar", "No tienes permiso para anular facturas."):
@@ -794,12 +822,7 @@ class FacturacionPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWid
         if not ok or not motivo:
             return
 
-        respuesta = MessageBox.question(
-            self,
-            "Confirmar",
-            "¿Anular esta factura? Se repondrá el stock vendido y no se puede deshacer.",
-        )
-        if respuesta != QMessageBox.StandardButton.Yes:
+        if not confirmar_operacion(self, _resumen_anular_factura(self.session_factory, id_factura, motivo)):
             return
 
         session = self.session_factory()
@@ -842,13 +865,18 @@ class FacturacionPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWid
             if nota is None or nota.saldo_disponible <= 0:
                 return
 
-            respuesta = MessageBox.question(
+            if not confirmar_operacion(
                 self,
-                "Nota de crédito generada",
-                f"Se generó la nota de crédito {nota.numero_nota_credito} por "
-                f"${float(nota.saldo_disponible):,.2f}. ¿Deseas devolver el dinero al cliente ahora?",
-            )
-            if respuesta != QMessageBox.StandardButton.Yes:
+                Resumen(
+                    "Nota de crédito generada",
+                    "Devolver ahora",
+                    subtitulo=nota.numero_nota_credito,
+                    icono="fa5s.file-invoice-dollar",
+                    monto=("Saldo a favor del cliente", monto_usd(nota.saldo_disponible)),
+                    mensaje="¿Deseas devolver el dinero al cliente ahora?",
+                    cancelar="Después",
+                ),
+            ):
                 return
 
             dialogo = DevolverNotaCreditoDialog(session, self.usuario.id_usuario, [nota], parent=self)

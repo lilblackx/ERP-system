@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QPushButton,
     QSizePolicy,
     QSpacerItem,
@@ -32,6 +31,7 @@ from app.services.exportacion import exportar_excel, exportar_pdf
 from app.services.permisos import PermisoDenegadoError
 from app.services.tasas import TasaService
 from app.ui.animaciones import liberar_boton, ocupar_boton
+from app.ui.confirmacion import Resumen, confirmar_operacion
 from app.ui.message_box import MessageBox
 from app.ui.permisos_ui import MixinPermisos
 from app.ui.styles import (
@@ -393,14 +393,17 @@ class TasasPanel(MixinPermisos, QWidget):
         saltos = self._saltos_bruscos(datos)
         if not saltos:
             return True
-        respuesta = MessageBox.question(
+        return confirmar_operacion(
             self,
-            "Cambio brusco detectado",
-            "La tasa nueva difiere mucho de la última registrada (" + ", ".join(saltos) + "). "
-            "¿Revisaste que no sea un error de tipeo? Esto afecta de inmediato todas las "
-            "conversiones de VES/COP en Facturación y Compras.",
+            Resumen(
+                "Cambio brusco detectado",
+                "Registrar de todos modos",
+                icono="fa5s.chart-line",
+                mensaje="La tasa nueva difiere mucho de la última registrada. ¿Revisaste que no sea un error de tipeo?",
+                datos=[("Variación", ", ".join(saltos))],
+                aviso="Esto afecta de inmediato todas las conversiones de VES/COP en Facturación y Compras.",
+            ),
         )
-        return respuesta == QMessageBox.StandardButton.Yes
 
     def registrar_tasa(self) -> None:
         if not self._exigir_permiso("crear", "No tienes permiso para registrar tasas."):

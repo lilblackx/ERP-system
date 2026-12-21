@@ -498,6 +498,152 @@ y escribe correo + contraseña: servidor/puerto/TLS salen del catálogo `PROVEED
     contiene la clave en claro y **se borra solo a las 24 h** (`app/services/datos_estaciones.py`,
     lo ejecutan el servicio de Windows del servidor y la app abierta en el servidor).
 
+### Notas de crédito aplicadas y historial del cliente (migración 0100, 2026-11-15)
+
+- **Tabla propia para las aplicaciones** (`aplicaciones_nota_credito_cliente`, modelo `AplicacionNotaCreditoCliente`).
+  Aplicar una nota a una factura baja el saldo de la cuenta por cobrar sin crear un pago, y solo dejaba un evento de
+  Auditoría con JSON: el estado de cuenta y el historial tenían que parsearlo y nada garantizaba que existiera. Ahora
+  cada aplicación es una fila (nota, cuenta por cobrar, monto > 0, fecha, quién) con sus claves foráneas, escrita en
+  la **misma transacción** que baja el saldo (`NotaCreditoService.aplicar_nota_credito_cliente`). Auditoría sigue
+  registrando el evento, pero ya no es la fuente. Mismo blindaje que las demás tablas de dinero: el usuario de la app no
+  puede borrar filas (0091) y cada cambio queda en `auditoria_cambios_db` (0092).
+- **La migración vuelca lo histórico** leyendo los eventos de Auditoría, enlazando por `numero_nota_credito` (único) y
+  tomando la cuenta de la factura destino. Un evento que no se puede enlazar (JSON roto, nota o factura inexistente,
+  monto no positivo) se salta: el reporte tampoco lo contaba. Probada con datos viejos en `tests/test_migracion_0100.py`.
+- **El estado de cuenta del reporte es la fuente de la verdad del historial.** `obtener_historial_cliente` calcula el cargo
+  y lo abonado de cada factura igual que `ReporteService.estado_cuenta_cliente`: cargo = saldo de la cuenta + pagos
+  (normales y BCV) + transferencias conciliadas + notas aplicadas. Antes solo restaba pagos, así que aplicar una nota,
+  conciliar una transferencia o anular una factura con pago dejaba la tabla sumando mal (p. ej. terminaba en $160 con su
+  cabecera en $130; con una anulada, en −$60 cuando se debían $40). Ahora la factura más reciente, la cabecera
+  "SALDO PENDIENTE" y el `saldo_final` del reporte coinciden (`tests/services/test_historial_vs_estado_cuenta.py`).
+- **Las notas aplicadas salen como filas "Abono NC"** (`tipo_transaccion = "aplicacion_nota_credito"`): restan del saldo
+  como un pago pero no son dinero cobrado (no cuentan en el total pagado; la vista "Solo pagos" no las muestra). Una
+  factura anulada con pago conserva como cargo lo que ya se había cobrado (neto cero), igual que el reporte.
+- Además, "Aplicar nota de crédito" listaba las facturas pendientes con el saldo **corrido** (acumulado de todas las
+  anteriores) en vez del saldo de cada factura; ahora usa `saldo_factura`.
+- **Lo mismo del lado del proveedor** (migración 0101, `aplicaciones_nota_credito_proveedor`, modelo
+  `AplicacionNotaCreditoProveedor`): tabla propia escrita en la misma transacción que baja el saldo de la cuenta por
+  pagar, con el volcado de los eventos de Auditoría (aquí el evento sí guarda el id de la nota y de la cuenta), el mismo
+  `DENY DELETE` y el mismo trigger de cambios. Dos defectos que esto cierra:
+  - `estado_cuenta_proveedor` reconstruía el cargo como saldo + pagos, sin las notas: una compra de $200 con una nota
+    de $50 salía como cargo de $150 y la nota no aparecía (el saldo final sí cuadraba). Ahora el cargo es $200 y la nota
+    sale como abono ("Nota de crédito", referencia `NC proveedor #id`; la nota de proveedor no tiene número propio).
+  - La antigüedad de cuentas por pagar con fecha de corte pasada no sumaba las notas aplicadas **después** del corte
+    (decía $150 donde a esa fecha se debían $200).
+- **Mismo hueco del lado de cobrar:** la antigüedad de cuentas por cobrar con corte pasado reconstruía los pagos y las
+  notas aplicadas después del corte, pero no las **transferencias conciliadas** (decía $50 donde se debían $80). Ahora
+  `_cuentas_al_corte` recibe `abonos_posteriores_por_cuenta` (conciliaciones en CxC, notas de proveedor en CxP).
+- **Permisos del historial del cliente:** `obtener_historial_cliente`, `obtener_saldo_total_pendiente` y
+  `obtener_saldo_total_positivo` ahora reciben el usuario y exigen `clientes:ver` (lo mismo que hace falta para llegar al
+  botón desde el panel de Clientes); un usuario vendedor solo ve el historial de los clientes que tiene asignados
+  (`Cliente.vendedor_cliente`, no los de otro vendedor ni los sin asignar). Antes cualquier llamada directa lo devolvía
+  sin pedir nada. La ventana pasa el usuario también a la exportación a Excel/PDF.
+
+### Saldo a favor automático y anulaciones que devuelven todo (migraciones 0109 y 0110, 2026-11-27)
+
+- **Al facturar a crédito el saldo a favor se aplica solo** (`VentaService.emitir_factura`), la nota más antigua primero,
+  en la misma transacción que la factura y con las notas bloqueadas (`UPDLOCK`). No se aplica a ventas de contado. El
+  límite de crédito solo cuenta lo que queda por pagar.
+- **Facturas BCV (migración 0112):** también se les aplica, automática y manualmente. La deuda baja en la cuenta
+  BCV, en dólares 1 a 1, igual que sus cobros (y que el excedente de un abono BCV, que queda como nota en dólares). La
+  aplicación guarda `id_cuenta_por_cobrar_bcv`: la relación y la antigüedad con corte pasado la reconstruyen en esa
+  cuenta y no en la normal.
+- **Trazabilidad:** cada aplicación guarda nota, cuenta, monto, fecha (la de la factura), quién y `automatica`. El texto
+  único (`describir_aplicacion`: número y **fecha de la nota**, origen, factura, monto, modo) sale en la relación, el
+  historial y el detalle de la factura; el formulario avisa antes de emitir y el aviso final lo detalla, y Auditoría
+  registra un evento por nota. La nota de entrega (PDF/impresa) **no** lo muestra, a pedido del negocio: solo llega
+  hasta «Total a pagar».
+- **Anular devuelve cada cosa a su sitio.** Lo pagado (pagos, pagos BCV y **transferencias conciliadas**) queda como
+  nota de crédito nueva. El saldo a favor aplicado **vuelve a la nota de la que salió** (conserva número y fecha, no se
+  emite otro documento); la aplicación queda con `fecha_reversion`/`revertida_por` y deja de contar. Igual en
+  `anular_compra` con las notas de proveedor. La cuenta anulada se conserva si algo la referencia.
+  Antes: con una nota aplicada la anulación fallaba con un error de clave foránea y, si además había un pago, **lo
+  aplicado se perdía** (en ventas y en compras); con una transferencia conciliada pasaba lo mismo.
+- Las cuentas (también la BCV y la de pagar) se bloquean **antes** de sumar lo abonado, para que un cobro simultáneo
+  no quede fuera de lo que se devuelve.
+- **La sesión no hace autoflush:** en un bucle que modifica y vuelve a leer la misma fila con `populate_existing`, hay
+  que hacer `flush()` en cada vuelta (dos aplicaciones de la misma nota perdían la primera reversión).
+- **El saldo a favor que muestran los paneles sale de las notas** (`saldos_a_favor_por_cliente`), no de las columnas
+  `saldo_favor`: esas copias estaban en 0 para quien tenía anticipo y solo ventas de contado o BCV, y el listado de
+  Cuentas por Cobrar no mostraba a quien solo tenía saldo a favor.
+- **Si agregas algo que mueva dinero o que cuelgue de una cuenta,** súmalo a `tests/services/test_conservacion_del_dinero.py`:
+  secuencias al azar de operaciones que exigen, tras cada paso, que cuentas, notas, relación, historial y panel
+  coincidan con lo comprado menos lo pagado más lo devuelto; incluye una guardia sobre las claves foráneas.
+- Consecuencia a tener presente: si el saldo a favor cubre la factura entera, nace pagada y sus comisiones se liberan,
+  y una factura con comisiones liberadas no se puede anular (misma regla que una venta de contado).
+
+### Saldo a favor separado: BCV y normal (migración 0115, 2026-12-04)
+
+- **Son dos carteras distintas, también para el saldo a favor.** Cada nota de crédito de cliente dice a cuál pertenece
+  (`notas_credito_clientes.es_bcv`) y solo paga facturas de esa cartera, de forma automática o manual. Sin excepciones.
+- **De dónde sale la cartera:** el excedente de un abono general queda en la del abono; la nota de una anulación o
+  devolución, en la de la factura de origen (BCV si tiene cuenta en `cuentas_por_cobrar_bcv`).
+- Cada panel de Cuentas por Cobrar muestra solo su saldo a favor (el BCV lista también a quien solo tiene saldo a favor),
+  y el límite de crédito solo descuenta la bolsa del tipo de factura que se está emitiendo.
+- **Notas anteriores:** BCV si salieron de una factura BCV, si la auditoría del abono que las creó es BCV o si hay pagos
+  BCV con la misma fecha del abono; sin evidencia, normales. Lo ya gastado no se movió.
+  `scripts/diagnostico_saldo_a_favor_bcv.sql` (solo lectura) muestra cómo queda cada saldo antes de actualizar.
+- La copia `cuentas_por_cobrar.saldo_favor` es solo de la cartera normal. Sube el nivel mínimo de versión a 4: las
+  computadoras sin actualizar quedan bloqueadas para escribir.
+- El estado de cuenta y el historial del cliente siguen siendo uno solo, con las dos carteras juntas.
+
+### Confirmación: una sola ventana para toda la app (2026-11-28)
+
+- **Toda** pregunta de «¿seguro?» usa `app/ui/confirmacion.py`: cobros, pagos (también de comisiones), notas de
+  crédito, movimientos de caja y banco, compras, permisos, anulaciones, cierre de turno, cambios de estado, tasa,
+  moneda de una cuenta, pedido en curso y cierre de sesión. `MessageBox` quedó solo para avisos (`question` ya no
+  existe) y `tests/ui/test_confirmacion_unica.py` falla si una pantalla abre su propia pregunta.
+- **Para agregar una:** armar un `Resumen` y llamar a `confirmar_operacion`; solo se llena lo que aplique. Saldo que
+  cambia: `CambioDeSaldo`. Listas: `Tabla` (hasta 8 líneas). Anulaciones y borrados: `peligro=True`. Activar o
+  desactivar un registro: `resumen_cambio_de_estado`. El botón dice la acción, nunca «Confirmar».
+- «Cancelar» es el botón por defecto: Enter no confirma. Única excepción, `enter_confirma=True` en «¿Desea mantener el
+  pedido?», donde lo seguro es conservarlo.
+- No la piden emitir factura (se puede anular y frenaría la venta diaria) ni abrir caja (ya va en dos pasos).
+- **En los tests de UI** la confirmación se da por aceptada y un aviso modal que nadie conteste hace fallar el test
+  (`tests/ui/conftest.py`). Antes un error inesperado abría un aviso real y la suite entera quedaba colgada.
+- **La deuda que muestra el abono general** se suma sobre todas las cuentas del cliente. Antes sumaba solo la primera
+  página del listado (20 cuentas, pagadas incluidas) y con historia salía mal, igual que el monto sugerido.
+
+### Bloqueo de computadoras sin actualizar (migración 0111, 2026-11-27)
+
+- La app se conecta como `NexoERP/<NIVEL_BASE>` (`app/version.py`). Un trigger por tabla de dinero, stock y auditoría
+  rechaza las escrituras de un nivel menor al de `dbo.version_minima_app` (error 51090, marca `NEXO_VERSION_ANTERIOR`).
+  Las versiones anteriores dicen `NexoERP` a secas; además **ninguna** puede iniciar sesión, porque su modelo de
+  `auditoria` inserta con `OUTPUT` (error 334 con triggers). SSMS, el Agent y el instalador no se frenan.
+- **Lo que ve el usuario.** Una versión anterior (código que ya no se puede cambiar) muestra «Error de conexión: No se
+  pudo conectar con el servidor»: probado ejecutando el código real de la 1.1.3. Desde esta versión el mensaje es
+  «Actualice esta computadora» al abrir, al iniciar sesión y al guardar (`MENSAJE_ACTUALIZAR`), y si la computadora es
+  más nueva que el servidor, «Actualice primero el servidor». El instalador, al actualizar el servidor, avisa qué verán
+  las demás y lista las conectadas en los últimos 30 días.
+- **Al publicar una versión que cambie reglas de datos:** subir `NIVEL_BASE` y agregar una migración con
+  `UPDATE dbo.version_minima_app SET nivel = <el mismo>` (una prueba exige que coincidan). Toda versión desde esta
+  pide actualizarse sola cuando la base tiene migraciones con número mayor que las que conoce.
+- **Tabla nueva de dinero:** necesita su trigger `trg_version_<tabla>` y `implicit_returning=False` en el modelo.
+  Nunca en `correlativos` ni `cola_correos`: se actualizan con `OUTPUT` sin `INTO` y dejaría de facturar.
+- **Emergencia** (volver a admitir la versión anterior), como administrador de SQL: `UPDATE dbo.version_minima_app SET
+  nivel = 1;`. No basta para la 1.1.3 o anteriores: también habría que quitar el trigger de `auditoria`
+  (`DISABLE TRIGGER dbo.trg_version_auditoria ON dbo.auditoria;`). Hacerlo reabre los riesgos descritos arriba.
+
+### Cuentas en dólares sin saldo en bolívares (migración 0102, 2026-11-15)
+
+- **El defecto:** los cobros por Zelle y Binance son en dólares y entran a una cuenta en dólares, pero el diálogo calcula
+  igual el equivalente en Bs (dólares × tasa) y lo manda al movimiento (`banco_movimientos.monto_bolivares`). El trigger
+  de saldos (0098) lo sumaba al `saldo_total_banco_bs` de **toda cuenta que no fuera en pesos**, así que una cuenta en
+  dólares acumulaba un saldo en Bs inventado (un cobro de $10 a tasa 40 le sumaba Bs 400), además de sus dólares.
+- **La regla ahora:** el saldo en Bs es solo de las cuentas `VES`, el de pesos solo de las `COP`, y una cuenta `USD` lleva
+  únicamente `saldo_total_banco` (dólares). El movimiento conserva su equivalente en Bs y su tasa como **referencia**; lo
+  que cambia es que ya no se acumula como saldo. `saldo_total_banco` (dólares) lo suma toda cuenta, sin cambios.
+- **La migración** recrea el trigger con `cb.moneda = 'VES'` para el saldo en Bs y **deja en cero el saldo en Bs de las
+  cuentas en dólares** que ya lo habían acumulado. El formulario de la cuenta nunca permitió cargarles uno (solo muestra
+  el saldo de la moneda elegida), así que todo lo que tenían venía de esos equivalentes. Cada corrección queda en
+  `auditoria_cambios_db` con el valor anterior (`tests/test_migracion_0102.py` lo comprueba). Las cuentas en bolivares y en
+  pesos no se tocan.
+- **Cambio de moneda de una cuenta** (`CuentaBancariaService._reclasificar_saldo_local`): el saldo local pasa a la columna
+  de la nueva moneda; una cuenta que pasa a dólares deja ambos saldos locales en cero (antes, de pesos a dólares los pesos
+  quedaban como bolívares). Su saldo en dólares no cambia.
+- *No cubierto:* el panel de Cuentas Bancarias sigue mostrando las columnas de Bs y COP en todas las cuentas (ahora en
+  0.00 donde no aplican) en vez de ocultarlas o mostrar "—".
+
 ### Pedidos con reserva de stock (migración 0100, rama `feature/app-movil-pedidos`)
 
 Base de una app Android para que los vendedores tomen pedidos. **Está solo en esa rama y no debe llegar a `main`
@@ -1698,6 +1844,33 @@ de servicio.
   `saldo_corrido` en cada item (el resultado se invierte al final para seguir mostrando
   mas reciente primero en la tabla, pero el acumulado se calculo en orden cronologico).
   Tabla UI y export a Excel incluyen la columna nueva.
+- **Facturas pagadas visibles en el Historial de Cliente** (2026-11-18,
+  `app/ui/historial_cliente_window.py`): en "Todos los movimientos" las facturas liquidadas ya no se
+  ocultan por defecto; salen en su lugar cronológico con el estado "✓ PAGADA" y la fila atenuada, y las
+  pendientes siguen al final en orden FIFO. La casilla "Ver todos los movimientos" pasó a ser "Ocultar
+  facturas pagadas" (destildada por defecto, solo aplica a esa vista). Excel/PDF marcan "PAGADA" y
+  respetan la casilla.
+- **Pendiente: historial y relación de pagos de Proveedores.** Hoy solo Clientes tiene ventana de
+  historial (`historial_cliente_window.py` + `app/services/historial_cliente.py`: vistas Todos/Facturas/
+  Pagos/Estado de cuenta, notas de crédito, exportación). Para Proveedores solo existen el estado de
+  cuenta en Reportes (`ReporteService.estado_cuenta_proveedor`) y los pagos por cuenta por pagar
+  (`PagoService.listar_pagos_proveedor` en `cuentas_por_pagar_panel.py`); `proveedores_panel.py` no tiene
+  "ver historial". Haría falta un servicio equivalente (compras, pagos, notas de crédito de proveedor,
+  saldo corrido) y una ventana nueva abierta desde la ficha del proveedor, con la misma lógica de
+  facturas pagadas visibles/ocultables.
+- **Pendiente (grave): costo por caja o por unidad en margen e inventario valorizado** (detectado el 2026-11-26
+  ensayando sobre una copia de producción del 2026-11-05). El código trata `inventario.costo_producto` como el
+  costo de **una unidad** (`ReporteService.margen_utilidad_productos` multiplica los bultos por `cantidad_caja`;
+  `ReporteService.valorizacion_inventario` hace `cantidad_unidad * costo_producto`), pero en los datos reales el
+  costo parece cargado **por caja**: en 33 de 34 productos con caja vendidos por caja el precio de la caja solo es
+  coherente con esa lectura, y todas las ventas por unidad que quedaban "bajo costo" dejan de estarlo si el costo
+  se divide entre `cantidad_caja`. Efecto: ambos reportes inflan el costo varias veces (el margen sale muy
+  negativo y el inventario muy sobrevalorado).
+  - Falta confirmar con el negocio: (1) si el costo se carga por caja o por unidad y (2) que el stock
+    (`cantidad_unidad`) está cargado en unidades.
+  - Según la respuesta: ajustar los dos reportes para dividir entre `cantidad_caja`, o corregir los costos ya
+    cargados. En ambos casos aclarar en el formulario de producto (`producto_form_dialog.py`, "Costo ($)") a qué
+    se refiere el costo, y revisar de qué forma lo llenan las compras antes de cambiar datos.
 
 ## 10. Checklist de producción (consolidado, reemplaza `docs/CHECKLIST_PRODUCCION.md`)
 

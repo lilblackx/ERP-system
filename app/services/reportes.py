@@ -29,17 +29,19 @@ import json
 import logging
 from collections.abc import Iterable
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import Date, case, cast, exists, func, literal, literal_column, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.models import (
+    AplicacionNotaCreditoProveedor,
     Auditoria,
     BancoMovimiento,
     Caja,
     CajaMovimiento,
     Categoria,  # noqa: F401 - usado en joinedload(Inventario.categoria)
+    CategoriaCliente,
     Cliente,
     ComisionFactura,
     Compra,
@@ -53,6 +55,7 @@ from app.db.models import (
     CuentaPorCobrarOtro,
     CuentaPorPagar,
     CuentaPorPagarOtro,
+    DevolucionNotaCredito,
     FacturaDetalle,
     FacturaVenta,
     Inventario,
@@ -64,11 +67,15 @@ from app.db.models import (
     PagoCobro,
     PagoCobroBCV,
     PagoProveedor,
+    ProductoPrecio,
     Proveedor,
     Ruta,
+    Usuario,
     Vendedor,
 )
 from app.services.alcance_vendedor import exigir_sin_alcance, vendedor_efectivo
+from app.services.notas_credito import consultar_aplicaciones_cliente as _aplicaciones_nc_cliente
+from app.services.notas_credito import describir_aplicacion, describir_origen_nota
 from app.services.otros_movimientos import ESTADOS_CXC_OTRO
 from app.services.paginacion import paginar
 from app.services.permisos import require_permiso
@@ -153,76 +160,77 @@ def _bucket_aging(dias_vencido: int) -> str:
     return "90+"
 
 
-def _aplicaciones_nc_cliente(
+def _aplicaciones_nc_proveedor(
     session: Session,
     desde: datetime | None = None,
     hasta: datetime | None = None,
-    ids_factura: Iterable[int] | None = None,
+    ids_cuenta: Iterable[int] | None = None,
+    incluir_revertidas: bool = False,
 ) -> list[dict]:
-    """Aplicaciones de notas de credito de cliente a facturas (NotaCreditoService.aplicar_nota_credito_cliente).
-    No hay una tabla propia: esa operacion solo baja el saldo de la cuenta por cobrar y deja constancia en
-    Auditoria (accion APLICACION_NOTA_CREDITO_CLIENTE, con factura destino y monto), asi que de ahi se leen.
-
-    Con `ids_factura` solo se traen las dirigidas a esas facturas: el filtro va en la base (JSON_VALUE sobre el
-    detalle) y no en Python, porque sin el se leian y parseaban las de todos los clientes en cada consulta."""
-    consulta = session.query(Auditoria).filter(
-        Auditoria.accion == "APLICACION_NOTA_CREDITO_CLIENTE", Auditoria.modulo == "NOTAS_CREDITO"
+    """Aplicaciones de notas de credito de proveedor a cuentas por pagar
+    (NotaCreditoService.aplicar_nota_credito_proveedor), de la tabla `aplicaciones_nota_credito_proveedor`
+    (migrations/0101): espejo de `_aplicaciones_nc_cliente`. Cada aplicacion trae `fecha`, `id_nota_credito` (la nota de
+    proveedor no tiene numero propio), `id_cuenta` (la cuenta por pagar destino) y `monto`, de la mas antigua a la mas
+    reciente. Con `ids_cuenta` solo se traen las dirigidas a esas cuentas, por lotes. Las revertidas (compra anulada,
+    migrations/0110) no mueven saldos: solo se piden, con `incluir_revertidas`, para mostrarlas como constancia."""
+    consulta = session.query(
+        AplicacionNotaCreditoProveedor.fecha_aplicacion,
+        AplicacionNotaCreditoProveedor.id_nota_credito,
+        AplicacionNotaCreditoProveedor.id_cuenta_por_pagar,
+        AplicacionNotaCreditoProveedor.monto,
+        AplicacionNotaCreditoProveedor.fecha_reversion,
     )
+    if not incluir_revertidas:
+        consulta = consulta.filter(AplicacionNotaCreditoProveedor.fecha_reversion.is_(None))
     if desde is not None:
-        consulta = consulta.filter(Auditoria.fecha_evento >= desde)
+        consulta = consulta.filter(AplicacionNotaCreditoProveedor.fecha_aplicacion >= desde)
     if hasta is not None:
-        consulta = consulta.filter(Auditoria.fecha_evento <= hasta)
+        consulta = consulta.filter(AplicacionNotaCreditoProveedor.fecha_aplicacion <= hasta)
 
-    if ids_factura is None:
-        eventos = consulta.order_by(Auditoria.fecha_evento).all()
+    if ids_cuenta is None:
+        filas = consulta.all()
     else:
-        # ISJSON primero: JSON_VALUE revienta con un detalle que no es JSON, y una fila asi no debe romper el reporte.
-        factura_destino = case(
-            (func.isjson(Auditoria.detalle) == 1, func.json_value(Auditoria.detalle, "$.id_factura_destino")),
-            else_=None,
-        )
-        ids = sorted({str(i) for i in ids_factura})
-        eventos = []
-        for inicio in range(
-            0, len(ids), _TAMANO_LOTE_IN
-        ):  # por lotes: SQL Server limita los parametros de una consulta
-            eventos.extend(consulta.filter(factura_destino.in_(ids[inicio : inicio + _TAMANO_LOTE_IN])).all())
-        eventos.sort(key=lambda e: e.fecha_evento)
+        ids = sorted(set(ids_cuenta))
+        filas = []
+        for inicio in range(0, len(ids), _TAMANO_LOTE_IN):
+            lote = ids[inicio : inicio + _TAMANO_LOTE_IN]
+            filas.extend(consulta.filter(AplicacionNotaCreditoProveedor.id_cuenta_por_pagar.in_(lote)).all())
 
-    aplicaciones = []
-    for evento in eventos:
-        try:
-            detalle = json.loads(evento.detalle) if evento.detalle else {}
-            aplicaciones.append(
-                {
-                    "fecha": evento.fecha_evento,
-                    "numero_nota_credito": detalle.get("numero_nota_credito"),
-                    "id_factura": int(detalle["id_factura_destino"]),
-                    "monto": Decimal(str(detalle["monto"])),
-                }
-            )
-        except (TypeError, ValueError, KeyError, ArithmeticError):
-            continue
-    return aplicaciones
+    filas.sort(key=lambda fila: fila.fecha_aplicacion)
+    return [
+        {
+            "fecha": fila.fecha_aplicacion,
+            "id_nota_credito": fila.id_nota_credito,
+            "id_cuenta": fila.id_cuenta_por_pagar,
+            "monto": fila.monto,
+            "fecha_reversion": fila.fecha_reversion,
+        }
+        for fila in filas
+    ]
 
 
 def _descripcion_abono(grupo: list) -> str:
     """Formato de pago del abono para el estado de cuenta: 'Efectivo' o, para el resto,
     'Bs. <monto_bs> - <tasa> - <banco>' con las partes que existan (monto en bolivares
-    sumado del grupo, tasa y banco de la cuenta destino)."""
+    sumado del grupo, tasa y banco de la cuenta destino). Si la cuenta destino es en
+    dolares (USD) el pago ya se recibio en USD: no hay equivalente en Bs que mostrar
+    y la descripcion lleva solo el banco."""
     primero = grupo[0]
     if (primero.metodo_pago or "").strip().lower() == "efectivo":
         return "Efectivo"
-    monto_bs = sum((p.monto_bolivares for p in grupo if p.monto_bolivares is not None), Decimal("0.00"))
-    partes = []
-    if monto_bs:
-        partes.append(f"Bs. {float(monto_bs):,.2f}")
-    if primero.tasa_cambio is not None:
-        partes.append(f"{float(primero.tasa_cambio):,.2f}")
     cuenta = primero.cuenta_bancaria
     banco = None
+    moneda_cuenta = None
     if cuenta is not None:
         banco = cuenta.banco.nombre_banco if cuenta.banco is not None else cuenta.numero_cuenta
+        moneda_cuenta = cuenta.moneda
+    partes = []
+    if moneda_cuenta != "USD":
+        monto_bs = sum((p.monto_bolivares for p in grupo if p.monto_bolivares is not None), Decimal("0.00"))
+        if monto_bs:
+            partes.append(f"Bs. {float(monto_bs):,.2f}")
+        if primero.tasa_cambio is not None:
+            partes.append(f"{float(primero.tasa_cambio):,.2f}")
     if banco:
         partes.append(banco)
     if partes:
@@ -230,7 +238,7 @@ def _descripcion_abono(grupo: list) -> str:
     return (primero.metodo_pago or "pago").replace("_", " ").capitalize()
 
 
-def _abonos_cliente(pagos, etiqueta_abono: str, sufijo_factura: str = "") -> list[dict]:
+def _abonos_cliente(pagos, etiqueta_abono: str, sufijo_factura: str = "", excedentes: dict | None = None) -> list[dict]:
     """Pagos de un cliente agrupados por abono para el estado de cuenta.
 
     En la base cada factura afectada por un abono general guarda su propio pago
@@ -238,7 +246,13 @@ def _abonos_cliente(pagos, etiqueta_abono: str, sufijo_factura: str = "") -> lis
     dinero: las filas que comparten fecha, metodo, referencia, origen y usuario se
     muestran como un solo evento con el monto total. Un pago individual siempre
     forma su propio grupo (su fecha_pago es unica). Los abonos anteriores a que todos
-    los pagos del abono compartieran fecha no se agrupan (cada pago tiene la suya)."""
+    los pagos del abono compartieran fecha no se agrupan (cada pago tiene la suya).
+
+    `excedentes` mapea fecha_pago -> monto de las notas de credito que ese abono dejo
+    como saldo a favor (migrations/0105): el cliente entrego ese dinero igual, asi que
+    la fila del abono muestra el pago EXACTO (aplicado + excedente) y el saldo corrido
+    puede quedar negativo, que es como se lee el saldo a favor."""
+    excedentes = excedentes or {}
     grupos: dict[tuple, list] = {}
     for pago in pagos:
         clave = (
@@ -256,7 +270,8 @@ def _abonos_cliente(pagos, etiqueta_abono: str, sufijo_factura: str = "") -> lis
         primero = grupo[0]
         # "Abono general" solo si el grupo reparte el dinero entre varias facturas. Varias lineas de pago de UNA misma
         # factura (p. ej. dos efectivos de una venta de contado) siguen mostrando el numero de esa factura.
-        if len({p.cuenta_por_cobrar.id_factura for p in grupo}) > 1:
+        ids_facturas = {p.cuenta_por_cobrar.id_factura for p in grupo}
+        if len(ids_facturas) > 1:
             referencia = primero.referencia or etiqueta_abono
         else:
             referencia = primero.referencia or primero.cuenta_por_cobrar.factura.numero_factura + sufijo_factura
@@ -264,9 +279,11 @@ def _abonos_cliente(pagos, etiqueta_abono: str, sufijo_factura: str = "") -> lis
             {
                 "fecha": primero.fecha_pago,
                 "tipo": "Pago",
+                "id_factura": next(iter(ids_facturas)) if len(ids_facturas) == 1 else None,
                 "referencia": referencia,
                 "cargo": Decimal("0.00"),
-                "abono": sum((p.monto for p in grupo), Decimal("0.00")),
+                "abono": sum((p.monto for p in grupo), Decimal("0.00"))
+                + excedentes.get(primero.fecha_pago, Decimal("0.00")),
                 "descripcion": _descripcion_abono(grupo),
             }
         )
@@ -284,12 +301,15 @@ def _cuentas_al_corte(
     fecha_corte: date,
     orden,
     nc_por_factura: dict[int, Decimal] | None = None,
+    abonos_posteriores_por_cuenta: dict[int, Decimal] | None = None,
 ) -> list[tuple]:
     """Pares (cuenta, saldo) con saldo > 0 a `fecha_corte`.
 
     Corte de hoy o futuro: las cuentas abiertas con su saldo actual. Corte pasado: el saldo actual es el de
     hoy, no el de entonces, asi que se reconstruye -- solo facturas/compras emitidas hasta el corte, y a cada
-    saldo se le suman los pagos (y notas de credito aplicadas, `nc_por_factura`) posteriores al corte. Las
+    saldo se le suman los pagos (y notas de credito aplicadas, `nc_por_factura`) posteriores al corte, y lo que
+    baje el saldo sin ser un pago -- las transferencias conciliadas en CxC, las notas de proveedor en CxP -- que
+    llega por `abonos_posteriores_por_cuenta` (por id de cuenta). Las
     cuentas hoy pagadas que a esa fecha estaban abiertas entran por eso mismo."""
     if fecha_corte >= date.today():
         cuentas = query.filter(modelo.estado.in_(estados_abiertos)).order_by(orden).all()
@@ -308,6 +328,8 @@ def _cuentas_al_corte(
         saldo = cuenta.saldo_pendiente + to_decimal(posteriores.get(_pk_cuenta(cuenta), 0))
         if nc_por_factura:
             saldo += nc_por_factura.get(getattr(cuenta, "id_factura", None), Decimal("0.00"))
+        if abonos_posteriores_por_cuenta:
+            saldo += abonos_posteriores_por_cuenta.get(_pk_cuenta(cuenta), Decimal("0.00"))
         if saldo > 0:
             pares.append((cuenta, saldo))
     return pares
@@ -320,9 +342,50 @@ def _nc_aplicadas_despues_del_corte(session: Session, fecha_corte: date) -> dict
         return None
     por_factura: dict[int, Decimal] = {}
     for aplicacion in _aplicaciones_nc_cliente(session, desde=datetime.combine(fecha_corte, time.max)):
+        if aplicacion["id_cuenta_bcv"] is not None:  # bajo la cuenta BCV: se suma alla (_nc_bcv_despues_del_corte)
+            continue
         id_factura = aplicacion["id_factura"]
         por_factura[id_factura] = por_factura.get(id_factura, Decimal("0.00")) + aplicacion["monto"]
     return por_factura
+
+
+def _nc_bcv_despues_del_corte(session: Session, fecha_corte: date) -> dict[int, Decimal] | None:
+    """Saldo a favor aplicado DESPUES de `fecha_corte` a cada cuenta BCV (por id de cuenta BCV)."""
+    if fecha_corte >= date.today():
+        return None
+    por_cuenta: dict[int, Decimal] = {}
+    for aplicacion in _aplicaciones_nc_cliente(session, desde=datetime.combine(fecha_corte, time.max)):
+        id_cuenta = aplicacion["id_cuenta_bcv"]
+        if id_cuenta is not None:
+            por_cuenta[id_cuenta] = por_cuenta.get(id_cuenta, Decimal("0.00")) + aplicacion["monto"]
+    return por_cuenta
+
+
+def _conciliado_despues_del_corte(session: Session, fecha_corte: date) -> dict[int, Decimal] | None:
+    """Total conciliado por cuenta por cobrar DESPUES de `fecha_corte` (None si el corte es de hoy o futuro). Una
+    transferencia conciliada baja el saldo de la factura sin ser un pago ni una nota de credito."""
+    if fecha_corte >= date.today():
+        return None
+    por_cuenta: dict[int, Decimal] = {}
+    for id_cuenta, total in (
+        session.query(ConciliacionPartida.id_cuenta_por_cobrar, func.sum(ConciliacionPartida.monto))
+        .filter(ConciliacionPartida.fecha_conciliacion > datetime.combine(fecha_corte, time.max))
+        .group_by(ConciliacionPartida.id_cuenta_por_cobrar)
+    ):
+        por_cuenta[id_cuenta] = to_decimal(total)
+    return por_cuenta
+
+
+def _nc_proveedor_despues_del_corte(session: Session, fecha_corte: date) -> dict[int, Decimal] | None:
+    """Total de notas de credito de proveedor aplicadas por cuenta por pagar DESPUES de `fecha_corte` (None si el corte
+    es de hoy o futuro)."""
+    if fecha_corte >= date.today():
+        return None
+    por_cuenta: dict[int, Decimal] = {}
+    for aplicacion in _aplicaciones_nc_proveedor(session, desde=datetime.combine(fecha_corte, time.max)):
+        id_cuenta = aplicacion["id_cuenta"]
+        por_cuenta[id_cuenta] = por_cuenta.get(id_cuenta, Decimal("0.00")) + aplicacion["monto"]
+    return por_cuenta
 
 
 def _pk_cuenta(cuenta) -> int:
@@ -369,6 +432,7 @@ class ReporteService:
             fecha_corte,
             _ORDEN_AGING_CXC[orden],
             nc_por_factura=_nc_aplicadas_despues_del_corte(session, fecha_corte),
+            abonos_posteriores_por_cuenta=_conciliado_despues_del_corte(session, fecha_corte),
         )
 
         filas = []
@@ -438,6 +502,7 @@ class ReporteService:
             ESTADOS_CXC_BCV_ABIERTOS,
             fecha_corte,
             _ORDEN_AGING_CXC_BCV[orden],
+            abonos_posteriores_por_cuenta=_nc_bcv_despues_del_corte(session, fecha_corte),
         )
 
         filas = []
@@ -502,6 +567,7 @@ class ReporteService:
             ESTADOS_CXP_ABIERTOS,
             fecha_corte,
             _ORDEN_AGING_CXP[orden],
+            abonos_posteriores_por_cuenta=_nc_proveedor_despues_del_corte(session, fecha_corte),
         )
 
         filas = []
@@ -976,6 +1042,174 @@ class ReporteService:
             "total_general": total_general,
             "bultos_general": sum((f["bultos"] for f in filas), Decimal("0.00")),
             "unidades_general": sum((f["unidades"] for f in filas), Decimal("0.00")),
+        }
+
+    @staticmethod
+    def ventas_bajo_precio_base(
+        session: Session,
+        id_usuario: int | None,
+        fecha_desde: date,
+        fecha_hasta: date,
+        id_producto: int | None = None,
+    ) -> dict:
+        """Lineas de factura vendidas por debajo del precio de lista (precio base):
+        una fila por cada detalle donde precio_unitario < precio de lista. El precio base
+        de una venta por unidad es el de lista del bulto dividido entre las unidades de
+        la caja -- el mismo calculo que usa la validacion de precio bajo lista al
+        facturar (ventas.py) y ComisionService. Productos sin precio de lista no aparecen
+        (el join con producto_precios los excluye, igual que en ventas)."""
+        require_permiso(session, id_usuario, "reportes", "ver")
+        exigir_sin_alcance(session, id_usuario)  # auditoria de precios: no es para un vendedor
+        if fecha_desde > fecha_hasta:
+            raise ValueError("fecha_desde no puede ser posterior a fecha_hasta")
+        desde_dt = datetime.combine(fecha_desde, time.min)
+        hasta_dt = datetime.combine(fecha_hasta, time.max)
+
+        query = (
+            session.query(
+                FacturaVenta.numero_factura,
+                FacturaVenta.fecha_emision,
+                Usuario.nombre_usuario,
+                Cliente.nombre_razon_social,
+                Inventario.nombre_producto,
+                Inventario.cod_producto,
+                FacturaDetalle.cantidad_producto,
+                FacturaDetalle.precio_unitario,
+                FacturaDetalle.tipo_venta,
+                ProductoPrecio.precio_1,
+                Inventario.cantidad_caja,
+            )
+            .select_from(FacturaDetalle)
+            .join(FacturaVenta, FacturaVenta.id_factura == FacturaDetalle.id_factura)
+            .outerjoin(Usuario, Usuario.id_usuario == FacturaVenta.id_usuario_factura)
+            .join(Cliente, Cliente.id_cliente == FacturaVenta.id_cliente_factura)
+            .join(Inventario, Inventario.id_producto == FacturaDetalle.id_producto_factura)
+            .join(ProductoPrecio, ProductoPrecio.id_producto == FacturaDetalle.id_producto_factura)
+            .filter(FacturaVenta.estado_factura != "ANULADA")
+            .filter(FacturaVenta.fecha_emision >= desde_dt)
+            .filter(FacturaVenta.fecha_emision <= hasta_dt)
+            .order_by(FacturaVenta.fecha_emision.desc(), Cliente.nombre_razon_social, Inventario.nombre_producto)
+        )
+        if id_producto:
+            query = query.filter(FacturaDetalle.id_producto_factura == id_producto)
+
+        centavo = Decimal("0.01")
+        filas = []
+        for (
+            numero_factura,
+            fecha_emision,
+            usuario,
+            cliente,
+            producto,
+            codigo,
+            cantidad,
+            precio_linea,
+            tipo_venta,
+            precio_lista,
+            cantidad_caja,
+        ) in query.all():
+            precio_base = to_decimal(precio_lista)
+            unidades_caja = to_decimal(cantidad_caja or 0)
+            if tipo_venta == "unidad" and unidades_caja > 1:
+                precio_base = (precio_base / unidades_caja).quantize(centavo, rounding=ROUND_HALF_UP)
+            precio_venta = to_decimal(precio_linea).quantize(centavo, rounding=ROUND_HALF_UP)
+            if precio_venta >= precio_base:
+                continue
+            diferencia = (precio_base - precio_venta).quantize(centavo, rounding=ROUND_HALF_UP)
+            cantidad_dec = to_decimal(cantidad)
+            filas.append(
+                {
+                    "numero_factura": numero_factura,
+                    "fecha_emision": fecha_emision,
+                    "usuario": usuario,
+                    "cliente": cliente,
+                    "producto": producto,
+                    "cod_producto": codigo,
+                    "cantidad": cantidad_dec,
+                    "precio_base": precio_base,
+                    "precio_venta": precio_venta,
+                    "diferencia": diferencia,
+                    "total": diferencia * cantidad_dec,
+                }
+            )
+
+        return {
+            "fecha_desde": fecha_desde,
+            "fecha_hasta": fecha_hasta,
+            "id_producto": id_producto,
+            "filas": filas,
+            "total_general": sum((f["total"] for f in filas), Decimal("0.00")),
+        }
+
+    @staticmethod
+    def sell_out(
+        session: Session,
+        id_usuario: int | None,
+        id_producto: int | None = None,
+        id_vendedor: int | None = None,
+    ) -> dict:
+        """Sell Out: cuanto se le vendio a cada cliente (acumulado historico de las
+        facturas no anuladas), en cajas y unidades por separado. Una fila por cliente +
+        vendedor + tipo de cliente (un cliente puede aparecer con varios vendedores si
+        le vendieron distintos). `id_producto`/`id_vendedor` en None = todos."""
+        require_permiso(session, id_usuario, "reportes", "ver")
+        exigir_sin_alcance(session, id_usuario)  # del negocio entero: no es para un vendedor
+
+        # Bultos y unidades van en columnas separadas (medidas distintas); lineas sin
+        # tipo_venta = unidades (mismo criterio que margen_utilidad_productos).
+        es_bulto = FacturaDetalle.tipo_venta == "bulto"
+        query = (
+            session.query(
+                Cliente.nombre_razon_social,
+                Cliente.identificacion_cliente,
+                Cliente.direccion,
+                Vendedor.nombre_vendedor,
+                CategoriaCliente.nombre,
+                func.sum(case((es_bulto, FacturaDetalle.cantidad_producto), else_=0)),
+                func.sum(case((es_bulto, 0), else_=FacturaDetalle.cantidad_producto)),
+            )
+            .select_from(FacturaDetalle)
+            .join(FacturaVenta, FacturaVenta.id_factura == FacturaDetalle.id_factura)
+            .join(Cliente, Cliente.id_cliente == FacturaVenta.id_cliente_factura)
+            .join(Vendedor, Vendedor.id_vendedor == FacturaVenta.id_vendedor)
+            .outerjoin(CategoriaCliente, CategoriaCliente.id_categoria_cliente == Cliente.id_categoria_cliente)
+            .filter(FacturaVenta.estado_factura != "ANULADA")
+        )
+        if id_producto:
+            query = query.filter(FacturaDetalle.id_producto_factura == id_producto)
+        if id_vendedor:
+            query = query.filter(FacturaVenta.id_vendedor == id_vendedor)
+
+        agrupado = query.group_by(
+            Cliente.id_cliente,
+            Cliente.nombre_razon_social,
+            Cliente.identificacion_cliente,
+            Cliente.direccion,
+            Vendedor.id_vendedor,
+            Vendedor.nombre_vendedor,
+            CategoriaCliente.id_categoria_cliente,
+            CategoriaCliente.nombre,
+        ).order_by(Cliente.nombre_razon_social, Vendedor.nombre_vendedor)
+
+        filas = [
+            {
+                "cliente": nombre,
+                "rif_ci": identificacion,
+                "direccion": direccion,
+                "vendedor": vendedor,
+                "tipo_cliente": tipo,
+                "cantidad_cajas": to_decimal(cajas),
+                "cantidad_unidades": to_decimal(unidades),
+            }
+            for nombre, identificacion, direccion, vendedor, tipo, cajas, unidades in agrupado.all()
+        ]
+
+        return {
+            "id_producto": id_producto,
+            "id_vendedor": id_vendedor,
+            "filas": filas,
+            "total_cajas": sum((f["cantidad_cajas"] for f in filas), Decimal("0.00")),
+            "total_unidades": sum((f["cantidad_unidades"] for f in filas), Decimal("0.00")),
         }
 
     @staticmethod
@@ -2008,34 +2242,64 @@ class ReporteService:
         }
 
     @staticmethod
-    def productos_bajo_minimo(session: Session, id_usuario: int | None, id_categoria: int | None = None) -> dict:
+    def productos_bajo_minimo(
+        session: Session,
+        id_usuario: int | None,
+        id_categoria: int | None = None,
+        minimo_cajas=None,
+    ) -> dict:
         """cantidad_minima=0 significa 'sin minimo configurado para este producto' (default
         de migrations/0037), no 'minimo es cero unidades' -- esos productos se excluyen.
+
+        `minimo_cajas` (opcional): minimo GLOBAL en cajas/bultos aplicado a TODOS los
+        productos, que reemplaza al cantidad_minima de cada uno. Se convierte a unidades
+        con cantidad_caja (unidades por caja del producto); un producto sin caja
+        configurada (cantidad_caja=0) toma el numero tal cual, en unidades.
         """
         require_permiso(session, id_usuario, "reportes", "ver")
         exigir_sin_alcance(session, id_usuario)  # del negocio entero: no es para un vendedor
+        minimo_cajas = to_decimal(minimo_cajas) if minimo_cajas is not None else None
+        if minimo_cajas is not None and minimo_cajas <= 0:
+            minimo_cajas = None
+
         query = (
             session.query(Inventario)
             .options(joinedload(Inventario.categoria))
             .filter(Inventario.estado_producto == "ACTIVO")
-            .filter(Inventario.cantidad_minima > 0)
-            .filter(Inventario.cantidad_unidad < Inventario.cantidad_minima)
         )
+        if minimo_cajas is None:
+            query = query.filter(Inventario.cantidad_minima > 0).filter(
+                Inventario.cantidad_unidad < Inventario.cantidad_minima
+            )
+        else:
+            umbral = case(
+                (Inventario.cantidad_caja > 0, minimo_cajas * Inventario.cantidad_caja),
+                else_=minimo_cajas,
+            )
+            query = query.filter(Inventario.cantidad_unidad < umbral)
         if id_categoria is not None:
             query = query.filter(Inventario.id_categoria == id_categoria)
         productos = query.all()
 
-        filas = [
-            {
-                "cod_producto": producto.cod_producto,
-                "nombre_producto": producto.nombre_producto,
-                "categoria": producto.categoria.nombre if producto.categoria else None,
-                "cantidad_unidad": producto.cantidad_unidad,
-                "cantidad_minima": producto.cantidad_minima,
-                "deficit": producto.cantidad_minima - producto.cantidad_unidad,
-            }
-            for producto in productos
-        ]
+        filas = []
+        for producto in productos:
+            if minimo_cajas is None:
+                minimo_unidades = producto.cantidad_minima
+            elif producto.cantidad_caja and producto.cantidad_caja > 0:
+                minimo_unidades = minimo_cajas * producto.cantidad_caja
+            else:
+                minimo_unidades = minimo_cajas
+            filas.append(
+                {
+                    "cod_producto": producto.cod_producto,
+                    "nombre_producto": producto.nombre_producto,
+                    "categoria": producto.categoria.nombre if producto.categoria else None,
+                    "cantidad_unidad": producto.cantidad_unidad,
+                    "cantidad_minima": minimo_unidades,
+                    "deficit": minimo_unidades - producto.cantidad_unidad,
+                    "estado": "Agotado" if producto.cantidad_unidad <= 0 else "Por agotarse",
+                }
+            )
         filas.sort(key=lambda f: f["deficit"], reverse=True)
         return {"filas": filas, "total_productos": len(filas)}
 
@@ -2302,8 +2566,76 @@ class ReporteService:
             .all()
         )
         ids_facturas_cliente = {c.id_factura for c in cuentas}
-        aplicaciones_nc = _aplicaciones_nc_cliente(session, ids_factura=ids_facturas_cliente)
+        aplicaciones_nc = _aplicaciones_nc_cliente(session, ids_factura=ids_facturas_cliente, incluir_revertidas=True)
         ids_facturas_bcv = {c.id_factura for c in cuentas_bcv}
+        # Notas de credito del cliente. Las vinculadas a un abono (fecha_pago_origen,
+        # migrations/0105) son el excedente de un pago: ese dinero ya se muestra dentro
+        # de la fila del abono con el monto exacto, asi que no generan fila propia ni
+        # cuentan sus aplicaciones (saldaria el credito dos veces). Las demas (anulacion,
+        # devoluciones, abonos historicos anteriores a la migracion) si son fila propia:
+        # son credito que el cliente puede usar y el saldo corrido debe mostrarlo.
+        notas_cliente = (
+            session.query(NotaCreditoCliente)
+            .options(joinedload(NotaCreditoCliente.factura_origen))
+            .filter(NotaCreditoCliente.id_cliente == id_cliente)
+            .all()
+        )
+        # Devoluciones del saldo a favor (migrations/0106): son una SALIDA real de dinero
+        # (egreso en caja/banco) y en la relacion aparecen como un cargo del cliente.
+        devoluciones_nc = (
+            session.query(
+                DevolucionNotaCredito.id_devolucion,
+                DevolucionNotaCredito.id_nota_credito,
+                DevolucionNotaCredito.monto,
+                DevolucionNotaCredito.metodo_devolucion,
+                DevolucionNotaCredito.fecha_devolucion,
+                NotaCreditoCliente.numero_nota_credito,
+                NotaCreditoCliente.id_factura_origen,
+            )
+            .join(
+                NotaCreditoCliente,
+                NotaCreditoCliente.id_nota_credito == DevolucionNotaCredito.id_nota_credito,
+            )
+            .filter(NotaCreditoCliente.id_cliente == id_cliente)
+            .all()
+        )
+        devuelto_por_nota: dict[int, Decimal] = {}
+        for d in devoluciones_nc:
+            devuelto_por_nota[d.id_nota_credito] = devuelto_por_nota.get(d.id_nota_credito, Decimal("0.00")) + d.monto
+        fechas_con_pago = {p.fecha_pago for p in pagos} | {p.fecha_pago for p in pagos_bcv}
+        # Lo ya gastado de un excedente cuyo pago no tiene fila propia (anticipo de un cliente sin deuda, o
+        # abono fuera por los filtros): se suma a la fila de su nota, para que ese pago salga en un solo renglon.
+        gastado_sin_abono: dict[int, Decimal] = {}
+        for a in aplicaciones_nc:
+            if (
+                a["fecha_reversion"] is None
+                and a["fecha_pago_origen"] is not None
+                and a["fecha_pago_origen"] not in fechas_con_pago
+            ):
+                gastado_sin_abono[a["id_nota_credito"]] = (
+                    gastado_sin_abono.get(a["id_nota_credito"], Decimal("0.00")) + a["monto"]
+                )
+        excedentes_abono: dict = {}
+        notas_a_favor = []
+        for nota in notas_cliente:
+            if nota.fecha_pago_origen is not None and nota.fecha_pago_origen in fechas_con_pago:
+                excedentes_abono[nota.fecha_pago_origen] = (
+                    excedentes_abono.get(nota.fecha_pago_origen, Decimal("0.00")) + nota.monto
+                )
+            else:
+                # El abono de la fila es lo que aun queda (saldo_disponible) mas lo ya
+                # devuelto, que sale aparte como cargo: sin sumarlo, la devolucion
+                # contaria dos veces. En el excedente de un pago se suma tambien lo
+                # gastado en facturas, que no tiene fila propia.
+                credito_neto = (
+                    nota.saldo_disponible
+                    + devuelto_por_nota.get(nota.id_nota_credito, Decimal("0.00"))
+                    + gastado_sin_abono.get(nota.id_nota_credito, Decimal("0.00"))
+                )
+                if credito_neto > 0:
+                    # Si la NC vinculada no encuentra su abono (p. ej. pago a cliente sin
+                    # deuda, que no genera lineas de pago), cae aqui y se ve como nota a favor.
+                    notas_a_favor.append((nota, credito_neto))
 
         # Sumas por cuenta/factura de una sola pasada: recorrer todos los pagos por cada cuenta era cuadratico (un
         # cliente con 3 500 movimientos tardaba 1,4 s).
@@ -2322,9 +2654,18 @@ class ReporteService:
             conciliado_por_cuenta[c.id_cuenta_por_cobrar] = (
                 conciliado_por_cuenta.get(c.id_cuenta_por_cobrar, Decimal("0.00")) + c.monto
             )
+        # Cada aplicacion reconstruye el cargo de la cuenta de la que bajo: la normal (por factura) o la BCV.
         nc_por_factura: dict[int, Decimal] = {}
+        nc_por_cuenta_bcv: dict[int, Decimal] = {}
         for a in aplicaciones_nc:
-            nc_por_factura[a["id_factura"]] = nc_por_factura.get(a["id_factura"], Decimal("0.00")) + a["monto"]
+            if a["fecha_reversion"] is not None:
+                continue
+            destino, clave = (
+                (nc_por_factura, a["id_factura"])
+                if a["id_cuenta_bcv"] is None
+                else (nc_por_cuenta_bcv, a["id_cuenta_bcv"])
+            )
+            destino[clave] = destino.get(clave, Decimal("0.00")) + a["monto"]
 
         eventos = []
         for cuenta in cuentas:
@@ -2341,10 +2682,15 @@ class ReporteService:
                 {
                     "fecha": cuenta.factura.fecha_emision,
                     "tipo": "Factura",
+                    "id_factura": cuenta.id_factura,
                     "referencia": cuenta.factura.numero_factura + (" (anulada)" if anulada else ""),
                     "cargo": cargo,
                     "abono": Decimal("0.00"),
-                    "descripcion": _DESCRIPCION_FACTURA_ANULADA if anulada else "",
+                    "descripcion": (
+                        _DESCRIPCION_FACTURA_ANULADA
+                        if anulada
+                        else f"Crédito por Factura n° {cuenta.factura.numero_factura}"
+                    ),
                 }
             )
         for cuenta in cuentas_bcv:
@@ -2354,20 +2700,30 @@ class ReporteService:
                 {
                     "fecha": cuenta.factura.fecha_emision,
                     "tipo": "Factura",
+                    "id_factura": cuenta.id_factura,
                     "referencia": f"{cuenta.factura.numero_factura} (BCV)" + (" (anulada)" if anulada else ""),
-                    "cargo": cuenta.saldo_pendiente + pagos_de_cuenta,
+                    "cargo": cuenta.saldo_pendiente
+                    + pagos_de_cuenta
+                    + nc_por_cuenta_bcv.get(cuenta.id_cuenta_por_cobrar, Decimal("0.00")),
                     "abono": Decimal("0.00"),
-                    "descripcion": _DESCRIPCION_FACTURA_ANULADA if anulada else "",
+                    "descripcion": (
+                        _DESCRIPCION_FACTURA_ANULADA
+                        if anulada
+                        else f"Crédito por Factura n° {cuenta.factura.numero_factura}"
+                    ),
                 }
             )
-        eventos.extend(_abonos_cliente(pagos, "Abono general"))
-        eventos.extend(_abonos_cliente(pagos_bcv, "Abono general BCV", sufijo_factura=" (BCV)"))
+        eventos.extend(_abonos_cliente(pagos, "Abono general", excedentes=excedentes_abono))
+        eventos.extend(
+            _abonos_cliente(pagos_bcv, "Abono general BCV", sufijo_factura=" (BCV)", excedentes=excedentes_abono)
+        )
         for conciliacion in conciliaciones:
             referencia_bancaria = conciliacion.partida.referencia_bancaria if conciliacion.partida else None
             eventos.append(
                 {
                     "fecha": conciliacion.fecha_conciliacion,
                     "tipo": "Conciliación",
+                    "id_factura": conciliacion.cuenta_por_cobrar.id_factura,
                     "referencia": conciliacion.cuenta_por_cobrar.factura.numero_factura,
                     "cargo": Decimal("0.00"),
                     "abono": conciliacion.monto,
@@ -2376,14 +2732,75 @@ class ReporteService:
                 }
             )
         for aplicacion in aplicaciones_nc:
+            # No son fila las revertidas (ya volvieron a la nota) ni las de un excedente de
+            # pago: ese dinero ya esta dentro de la fila del abono, o de la fila de su nota
+            # cuando el pago no tiene una (ver gastado_sin_abono).
+            if aplicacion["fecha_reversion"] is not None or aplicacion["fecha_pago_origen"] is not None:
+                continue
             eventos.append(
                 {
                     "fecha": aplicacion["fecha"],
                     "tipo": "Nota de crédito",
+                    "id_factura": aplicacion["id_factura"],
                     "referencia": aplicacion["numero_nota_credito"],
                     "cargo": Decimal("0.00"),
                     "abono": aplicacion["monto"],
-                    "descripcion": "",
+                    "descripcion": describir_aplicacion(aplicacion),
+                }
+            )
+        # Las notas a favor no vinculadas a un pago SI bajan el saldo: son credito del
+        # cliente (anulaciones, devoluciones, sobreabonos anteriores a la migracion).
+        # En las que no vienen de un pago el abono es lo que aun queda y cada aplicacion
+        # suma su propia fila; las de un pago van enteras en una sola, con la fecha en que
+        # entro el dinero. Un saldo corrido negativo es la forma en que se lee el saldo a
+        # favor del cliente.
+        for nota, credito_neto in notas_a_favor:
+            motivo = (nota.motivo or "").strip()
+            if nota.fecha_pago_origen is not None and motivo:
+                # Excedente de un pago: el motivo ya ES la descripcion del abono
+                # ('Bs. <monto> - <tasa> - <banco>'), el mismo formato de la fila del pago.
+                descripcion = motivo
+            else:
+                if nota.saldo_disponible > 0:
+                    descripcion = f"Saldo a favor ${nota.saldo_disponible:,.2f}"
+                else:
+                    descripcion = "Nota de crédito"
+                if nota.monto != nota.saldo_disponible:
+                    # La fila baja a medida que la nota se usa: se deja a la vista por cuanto nacio.
+                    descripcion += f" (nota por ${nota.monto:,.2f})"
+                if nota.fecha_pago_origen is not None:
+                    descripcion += f" - {describir_origen_nota(nota.fecha_pago_origen, None, None)}"
+                elif nota.factura_origen is not None:
+                    descripcion += f" - {describir_origen_nota(None, nota.factura_origen.numero_factura, None)}"
+                if motivo:
+                    descripcion += f" - {motivo}"
+            eventos.append(
+                {
+                    "fecha": nota.fecha_pago_origen or nota.fecha_creacion,
+                    "tipo": "Abono" if nota.fecha_pago_origen is not None else "Nota de crédito",
+                    "id_factura": nota.id_factura_origen,
+                    "referencia": nota.numero_nota_credito,
+                    "cargo": Decimal("0.00"),
+                    "abono": credito_neto,
+                    "descripcion": descripcion[:255],
+                }
+            )
+        # Devolucion del saldo a favor: es dinero que salio de la empresa hacia el
+        # cliente, asi que va como CARGO (positivo) y sube el saldo corrido -- es la
+        # contrapartida del abono que la nota dejo cuando se creo/aplico.
+        for d in devoluciones_nc:
+            metodo = {"efectivo": "Efectivo", "pago_movil": "Pago móvil", "transferencia": "Transferencia"}.get(
+                d.metodo_devolucion or "", d.metodo_devolucion or ""
+            )
+            eventos.append(
+                {
+                    "fecha": d.fecha_devolucion,
+                    "tipo": "Devolución",
+                    "id_factura": d.id_factura_origen,
+                    "referencia": d.numero_nota_credito,
+                    "cargo": d.monto,
+                    "abono": Decimal("0.00"),
+                    "descripcion": f"Devolución de saldo a favor - {metodo}".strip(" -"),
                 }
             )
         eventos.sort(key=lambda e: e["fecha"])
@@ -2404,7 +2821,10 @@ class ReporteService:
             if hasta_dt is not None and evento["fecha"] > hasta_dt:
                 continue
             saldo += evento["cargo"] - evento["abono"]
-            filas.append({**evento, "saldo": saldo})
+            # Convencion de la relacion: cargos positivos y abonos NEGATIVOS, para que
+            # el saldo corrido se lea como una suma simple y quede negativo cuando el
+            # cliente tiene saldo a favor.
+            filas.append({**evento, "abono": -evento["abono"], "saldo": saldo})
 
         return {
             "id_cliente": cliente.id_cliente,
@@ -2416,6 +2836,13 @@ class ReporteService:
             "saldo_inicial": saldo_inicial,
             "filas": filas,
             "saldo_final": saldo,
+            # Saldo a favor vigente = TODAS las notas disponibles con saldo, incluidas
+            # las vinculadas a un abono (su dinero ya esta en la fila del pago, pero el
+            # credito sigue existiendo hasta aplicarse).
+            "saldo_a_favor": sum(
+                (n.saldo_disponible for n in notas_cliente if n.estado == "disponible" and n.saldo_disponible > 0),
+                Decimal("0.00"),
+            ),
         }
 
     @staticmethod
@@ -2569,6 +2996,7 @@ class ReporteService:
             fecha_corte,
             CuentaPorCobrar.fecha_vencimiento,
             nc_por_factura=_nc_aplicadas_despues_del_corte(session, fecha_corte),
+            abonos_posteriores_por_cuenta=_conciliado_despues_del_corte(session, fecha_corte),
         ) + _cuentas_al_corte(
             session,
             session.query(CuentaPorCobrarBCV)
@@ -2582,6 +3010,7 @@ class ReporteService:
             ESTADOS_CXC_BCV_ABIERTOS,
             fecha_corte,
             CuentaPorCobrarBCV.fecha_vencimiento,
+            abonos_posteriores_por_cuenta=_nc_bcv_despues_del_corte(session, fecha_corte),
         )
 
         por_cliente: dict[int | None, dict] = {}
@@ -2960,16 +3389,29 @@ class ReporteService:
             pagos_por_cuenta[p.id_cuenta_por_pagar] = (
                 pagos_por_cuenta.get(p.id_cuenta_por_pagar, Decimal("0.00")) + p.monto
             )
+        # Notas de credito de proveedor aplicadas: bajan el saldo de la cuenta sin ser un pago (como en el estado de
+        # cuenta del cliente), asi que el cargo original las suma y cada una sale como un abono.
+        aplicaciones_nc = _aplicaciones_nc_proveedor(
+            session, ids_cuenta={c.id_cuenta for c in cuentas}, incluir_revertidas=True
+        )
+        nc_por_cuenta: dict[int, Decimal] = {}
+        for aplicacion in aplicaciones_nc:
+            if aplicacion["fecha_reversion"] is not None:
+                continue
+            nc_por_cuenta[aplicacion["id_cuenta"]] = (
+                nc_por_cuenta.get(aplicacion["id_cuenta"], Decimal("0.00")) + aplicacion["monto"]
+            )
 
         eventos = []
         for cuenta in cuentas:
             pagos_de_cuenta = pagos_por_cuenta.get(cuenta.id_cuenta, Decimal("0.00"))
+            nc_de_cuenta = nc_por_cuenta.get(cuenta.id_cuenta, Decimal("0.00"))
             eventos.append(
                 {
                     "fecha": cuenta.compra.fecha_emision,
                     "tipo": "Compra",
                     "referencia": cuenta.compra.numero_compra,
-                    "cargo": cuenta.saldo_pendiente + pagos_de_cuenta,
+                    "cargo": cuenta.saldo_pendiente + pagos_de_cuenta + nc_de_cuenta,
                     "abono": Decimal("0.00"),
                 }
             )
@@ -2981,6 +3423,20 @@ class ReporteService:
                     "referencia": pago.referencia or pago.cuenta_por_pagar.compra.numero_compra,
                     "cargo": Decimal("0.00"),
                     "abono": pago.monto,
+                }
+            )
+        for aplicacion in aplicaciones_nc:
+            referencia = f"NC proveedor #{aplicacion['id_nota_credito']}"
+            revertida = aplicacion["fecha_reversion"]
+            if revertida is not None:  # solo constancia: el monto ya volvio a la nota
+                referencia += f" (${aplicacion['monto']:,.2f} devuelto a la nota el {revertida:%d/%m/%Y})"
+            eventos.append(
+                {
+                    "fecha": aplicacion["fecha"],
+                    "tipo": "Nota de crédito",
+                    "referencia": referencia,
+                    "cargo": Decimal("0.00"),
+                    "abono": Decimal("0.00") if revertida is not None else aplicacion["monto"],
                 }
             )
         eventos.sort(key=lambda e: e["fecha"])

@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import app.ui.cuentas_bancarias_panel as cb
+from app.ui import confirmacion
 
 
 def _cuenta(id_cuenta, moneda, saldo="100.00", saldo_bs="0.00", estado="ACTIVO", saldo_cop="0.00"):
@@ -192,11 +193,11 @@ def test_las_columnas_exportadas_coinciden_con_las_visibles(moneda, esperado_sal
 def test_la_confirmacion_del_cambio_de_moneda_devuelve_lo_que_elige_el_usuario(panel, monkeypatch, respuesta, esperado):
     mostrados = []
 
-    def question(parent, titulo, texto):
-        mostrados.append((titulo, texto))
-        return getattr(cb.QMessageBox.StandardButton, respuesta)
+    def preguntar(parent, resumen):
+        mostrados.append(resumen)
+        return respuesta == "Yes"
 
-    monkeypatch.setattr(cb.MessageBox, "question", staticmethod(question))
+    monkeypatch.setattr(confirmacion, "_preguntar", preguntar)
     cuenta = _cuenta(7, "VES")
 
     resultado = panel._confirmar_cambio_de_moneda(
@@ -204,24 +205,22 @@ def test_la_confirmacion_del_cambio_de_moneda_devuelve_lo_que_elige_el_usuario(p
     )
 
     assert resultado is esperado
-    titulo, texto = mostrados[0]
-    assert "moneda" in titulo.lower()
-    assert "12 movimiento" in texto and "5 por Zelle" in texto and "7 por transferencia" in texto
-    assert "bolívares (VES)" in texto and "dólares (USD)" in texto
-    assert "auditoría" in texto and "no modifica el historial" in texto
+    resumen = mostrados[0]
+    datos = dict(resumen.datos)
+    assert "moneda" in resumen.titulo.lower()
+    assert datos["Movimientos"] == 12
+    assert "5 por Zelle" in datos["Pagos registrados"] and "7 por transferencia" in datos["Pagos registrados"]
+    assert "bolívares (VES)" in datos["Moneda actual"] and "dólares (USD)" in datos["Moneda nueva"]
+    assert "auditoría" in resumen.aviso and "no modifica el historial" in resumen.mensaje
 
 
 def test_la_confirmacion_sin_pagos_registrados_no_inventa_el_detalle(panel, monkeypatch):
     mostrados = []
-    monkeypatch.setattr(
-        cb.MessageBox,
-        "question",
-        staticmethod(lambda parent, titulo, texto: mostrados.append(texto) or cb.QMessageBox.StandardButton.No),
-    )
+    monkeypatch.setattr(confirmacion, "_preguntar", lambda parent, resumen: bool(mostrados.append(resumen)))
 
     panel._confirmar_cambio_de_moneda(_cuenta(7, "VES"), "USD", {"movimientos": 2, "por_metodo": {}})
 
-    assert "Pagos registrados" not in mostrados[0]
+    assert not dict(mostrados[0].datos)["Pagos registrados"]  # vacio: la ventana no muestra esa fila
 
 
 class _DialogoFalso:

@@ -37,7 +37,7 @@ def _escribir_y_perder_foco(qtbot, campo, texto):
 
 
 def _crear_cuenta(saldo=Decimal("850.00")) -> SimpleNamespace:
-    compra = SimpleNamespace(proveedor=SimpleNamespace(nombre_razon_social="Proveedor Uno"))
+    compra = SimpleNamespace(proveedor=SimpleNamespace(nombre_razon_social="Proveedor Uno"), numero_compra="OC-000001")
     return SimpleNamespace(id_cuenta=1, compra=compra, saldo_pendiente=saldo)
 
 

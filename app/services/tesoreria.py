@@ -1,8 +1,9 @@
 import logging
+import socket
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.models import (
@@ -17,9 +18,11 @@ from app.db.models import (
 from app.services.auditoria import AuditoriaService
 from app.services.bloqueo import esta_bloqueado
 from app.services.db_utils import (
+    LOCK_TIMEOUT_MS,
     _es_deadlock,
     _es_lock_timeout,
     aplicar_lock_timeout,
+    es_duplicado,
     traducir_error_trigger,
 )
 from app.services.moneda_cuentas import MONEDA_BS, moneda_para_metodo, nombre_moneda
@@ -32,18 +35,11 @@ TIPOS_MOVIMIENTO_CAJA = {"entrada", "salida"}
 ESTADOS_VALIDOS = {"ACTIVO", "INACTIVO"}
 
 
-def _require_admin(
-    session: Session,
-    id_usuario: int | None,
-    accion: str = "gestionar cajas (crear, abrir o cerrar turnos)",
-) -> Usuario:
-    """Crear una caja o abrir/cerrar su turno fija el saldo inicial/final -- mas sensible
-    que "editar" un registro cualquiera, asi que se restringe especificamente a ADMIN en
-    vez del RBAC generico de 'cajas'/'editar' (un rol podria tener ese permiso para otras
-    operaciones de caja sin que eso deba habilitar crear/abrir/cerrar turnos). Repite las
-    mismas validaciones de estado/bloqueo que require_permiso() (ver
-    app/services/permisos.py) porque no hay bypass de ADMIN que reusar aca -- ADMIN es
-    justamente el unico rol permitido."""
+def _require_rol(session: Session, id_usuario: int | None, roles: set[str], accion: str) -> Usuario:
+    """Valida que el usuario sea de uno de los roles indicados. Repite las mismas
+    validaciones de estado/bloqueo que require_permiso() (ver app/services/permisos.py)
+    porque aca no hay bypass de la matriz de permisos que reusar -- el permiso se decide
+    por el NOMBRE del rol, no por rol_permisos."""
     if id_usuario is None:
         raise PermisoDenegadoError("Esta operación requiere un usuario autenticado")
     usuario = session.get(Usuario, id_usuario)
@@ -54,9 +50,97 @@ def _require_admin(
     if esta_bloqueado(usuario):
         raise PermisoDenegadoError(f"El usuario '{usuario.nombre_usuario}' esta bloqueado")
     rol = session.get(Rol, usuario.id_rol) if usuario.id_rol is not None else None
-    if rol is None or rol.nombre != "ADMIN":
-        raise PermisoDenegadoError(f"Solo un administrador puede {accion}")
+    if rol is None or rol.nombre not in roles:
+        if roles == {"ADMIN"}:
+            quien = "un administrador"
+        elif roles == {"ADMIN", "CAJERO"}:
+            quien = "un administrador o cajero"
+        else:
+            quien = f"un usuario con rol {' o '.join(sorted(roles))}"
+        raise PermisoDenegadoError(f"Solo {quien} puede {accion}")
     return usuario
+
+
+def _require_admin(
+    session: Session,
+    id_usuario: int | None,
+    accion: str = "gestionar cajas (crear, abrir o cerrar turnos)",
+) -> Usuario:
+    """Crear una caja fija el saldo inicial del turno -- mas sensible que "editar" un
+    registro cualquiera, asi que se restringe especificamente a ADMIN en vez del RBAC
+    generico de 'cajas'/'editar' (un rol podria tener ese permiso para otras operaciones
+    de caja sin que eso deba habilitar crear cajas fisicas)."""
+    return _require_rol(session, id_usuario, {"ADMIN"}, accion)
+
+
+def _require_admin_o_cajero(
+    session: Session,
+    id_usuario: int | None,
+    accion: str = "abrir o cerrar turnos de caja",
+) -> Usuario:
+    """Abrir/cerrar turno lo hace a diario el cajero que factura (y el ADMIN); un rol con
+    'cajas'/'editar' en la matriz no alcanza porque el saldo inicial/final del turno se
+    fija aca, no con el RBAC generico."""
+    return _require_rol(session, id_usuario, {"ADMIN", "CAJERO"}, accion)
+
+
+def _equipo_actual() -> str:
+    """Nombre de esta PC, tal como queda en cajas.equipo al abrir un turno."""
+    return socket.gethostname()[:128]
+
+
+def _describir_turno(caja: Caja) -> str:
+    usuario = caja.usuario.nombre_usuario if caja.usuario is not None else "un usuario no registrado"
+    equipo = f"en el equipo {caja.equipo}" if caja.equipo else "en un equipo no registrado"
+    desde = f"{caja.fecha_apertura:%d/%m/%Y %H:%M}" if caja.fecha_apertura else "fecha no registrada"
+    return f"por '{usuario}' {equipo} desde el {desde}"
+
+
+def _motivo_turno_ya_abierto(session: Session, id_usuario: int) -> str | None:
+    """Por que `id_usuario` no puede abrir otro turno desde esta PC, o None si puede. Regla: un solo turno
+    abierto por equipo y uno solo por usuario. Si fallan las dos, manda la del equipo: es lo que quien esta
+    sentado frente a la PC puede resolver."""
+    equipo = _equipo_actual()
+    abiertas = (
+        session.query(Caja)
+        .options(joinedload(Caja.usuario))
+        .filter(Caja.fecha_apertura.isnot(None), Caja.fecha_cierre.is_(None))
+        .filter(or_(Caja.equipo == equipo, Caja.id_usuario == id_usuario))
+        .order_by(Caja.fecha_apertura, Caja.id_caja)
+        .all()
+    )
+    # casefold: la base compara sin distinguir mayusculas, y aca hay que decidir igual.
+    del_equipo = next((c for c in abiertas if (c.equipo or "").casefold() == equipo.casefold()), None)
+    if del_equipo is not None:
+        return (
+            f"En este equipo ({equipo}) ya hay una caja abierta: '{del_equipo.nombre_caja}', abierta "
+            f"{_describir_turno(del_equipo)}. Cierre ese turno antes de abrir otra caja."
+        )
+    del_usuario = next((c for c in abiertas if c.id_usuario == id_usuario), None)
+    if del_usuario is not None:
+        nombre = del_usuario.usuario.nombre_usuario if del_usuario.usuario is not None else str(id_usuario)
+        donde = f"en el equipo {del_usuario.equipo}" if del_usuario.equipo else "en un equipo no registrado"
+        return (
+            f"El usuario '{nombre}' ya tiene una caja abierta: '{del_usuario.nombre_caja}' {donde}, desde el "
+            f"{del_usuario.fecha_apertura:%d/%m/%Y %H:%M}. Cierre ese turno antes de abrir otra caja."
+        )
+    return None
+
+
+def _bloquear_aperturas_de_caja(session: Session) -> None:
+    """Serializa las aperturas de turno hasta el commit/rollback. La regla "un turno por equipo y por usuario"
+    involucra varias filas de cajas: bloquear solo la que se abre dejaba que dos aperturas simultaneas de cajas
+    distintas no se vieran entre si y pasaran las dos."""
+    resultado = session.execute(
+        text(
+            "SET NOCOUNT ON; DECLARE @r INT; "
+            "EXEC @r = sp_getapplock @Resource = 'nexo_apertura_caja', @LockMode = 'Exclusive', "
+            "@LockOwner = 'Transaction', @LockTimeout = :espera; SELECT @r;"
+        ),
+        {"espera": LOCK_TIMEOUT_MS},
+    ).scalar()
+    if resultado is None or resultado < 0:
+        raise ValueError("Otra estacion esta abriendo una caja. Intente de nuevo en unos segundos.")
 
 
 def _enmascarar_numero_cuenta(numero_cuenta: str | None) -> str | None:
@@ -226,6 +310,10 @@ class BancoService:
             session.rollback()
             if _es_deadlock(e):
                 raise
+            if es_duplicado(e, "UQ_cuentas_bancarias_numero_cuenta"):
+                raise ValueError(
+                    f"Ya existe una cuenta bancaria con numero_cuenta='{datos.get('numero_cuenta')}'"
+                ) from e
             if _es_lock_timeout(e):
                 raise ValueError("La operación tardó demasiado esperando acceso a la cuenta. Intente de nuevo.") from e
             raise ValueError(traducir_error_trigger(e)) from e
@@ -456,10 +544,10 @@ class CajaService:
     @staticmethod
     def crear_caja(session: Session, nombre_caja: str, id_usuario: int | None) -> Caja:
         """Da de alta una caja nueva (turno todavia no abierto, id_usuario/fecha_apertura
-        quedan NULL hasta que alguien la abra con abrir_caja()). Restringido a ADMIN,
-        mismo criterio que abrir/cerrar turno (_require_admin) -- crear una caja fisica
-        es un acto de configuracion del negocio, no una operacion diaria de cualquier rol
-        con el permiso generico 'cajas'."""
+        quedan NULL hasta que alguien la abra con abrir_caja()). Restringido a ADMIN:
+        crear una caja fisica es un acto de configuracion del negocio, no una operacion
+        diaria -- a diferencia de abrir/cerrar turno, que tambien puede hacer un CAJERO
+        (_require_admin_o_cajero)."""
         _require_admin(session, id_usuario)
         nombre_caja = (nombre_caja or "").strip()
         if not nombre_caja:
@@ -473,6 +561,8 @@ class CajaService:
             session.rollback()
             if _es_deadlock(e):
                 raise
+            if es_duplicado(e, "UQ_cajas_nombre_caja"):
+                raise ValueError(f"Ya existe una caja llamada '{nombre_caja}'") from e
             if _es_lock_timeout(e):
                 raise ValueError("La operación tardó demasiado esperando acceso a la cuenta. Intente de nuevo.") from e
             raise ValueError(traducir_error_trigger(e)) from e
@@ -490,20 +580,92 @@ class CajaService:
         return caja
 
     @staticmethod
-    def abrir_caja(session: Session, id_caja: int, id_usuario: int, saldo_apertura) -> Caja:
-        _require_admin(session, id_usuario)
-        aplicar_lock_timeout(session)
-        # WITH (UPDLOCK, ROWLOCK): mismo patron que C1/C18 -- bloquea la fila hasta el
-        # commit para que una segunda apertura/cierre concurrente sobre la misma caja
-        # espere en vez de leer el mismo estado stale y pisar el saldo_apertura ya fijado
-        # (C22).
-        caja = session.execute(
-            select(Caja).where(Caja.id_caja == id_caja).with_hint(Caja, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
-        ).scalar_one_or_none()
+    def actualizar_nombre_caja(session: Session, id_caja: int, nombre_caja: str, id_usuario: int | None) -> Caja:
+        """Renombra una caja (solo el nombre -- su turno y configuracion no se editan aca).
+        Pasa por la matriz RBAC ('cajas'/'editar'): ADMIN la tiene por bypass y ningun
+        seed se la da a otro rol, asi que por defecto solo ADMIN renombra; un ADMIN
+        puede otorgarla a otro rol desde Roles de Usuario. Distinto de crear_caja()
+        (_require_admin, rol literal) y de abrir/cerrar turno (_require_admin_o_cajero):
+        renombrar no mueve dinero ni abre turnos."""
+        require_permiso(session, id_usuario, "cajas", "editar")
+        nombre_caja = (nombre_caja or "").strip()
+        if not nombre_caja:
+            raise ValueError("El nombre de la caja es obligatorio")
+        caja = session.get(Caja, id_caja)
         if caja is None:
             raise ValueError("Caja no encontrada")
-        if caja.fecha_apertura is not None and caja.fecha_cierre is None:
-            raise ValueError(f"La caja '{caja.nombre_caja}' ya esta abierta")
+        nombre_anterior = caja.nombre_caja
+        if nombre_anterior == nombre_caja:
+            return caja
+        caja.nombre_caja = nombre_caja
+        try:
+            session.commit()
+        except Exception as e:
+            session.rollback()
+            if _es_deadlock(e):
+                raise
+            if es_duplicado(e, "UQ_cajas_nombre_caja"):
+                raise ValueError(f"Ya existe una caja llamada '{nombre_caja}'") from e
+            if _es_lock_timeout(e):
+                raise ValueError("La operación tardó demasiado esperando acceso a la cuenta. Intente de nuevo.") from e
+            raise ValueError(traducir_error_trigger(e)) from e
+        session.refresh(caja)
+
+        logger.info(
+            "Caja renombrada: id=%s '%s' -> '%s' usuario=%s",
+            caja.id_caja,
+            nombre_anterior,
+            caja.nombre_caja,
+            id_usuario,
+        )
+
+        AuditoriaService.registrar_evento(
+            session,
+            id_usuario=id_usuario,
+            accion="EDITAR_CAJA",
+            modulo="CAJAS",
+            detalle={
+                "id_caja": caja.id_caja,
+                "nombre_anterior": nombre_anterior,
+                "nombre_caja": caja.nombre_caja,
+            },
+        )
+        return caja
+
+    @staticmethod
+    def motivo_que_impide_abrir(session: Session, id_usuario: int) -> str | None:
+        """Para avisar ANTES de que el cajero elija caja y saldo. Es informativo: abrir_caja() vuelve a
+        comprobarlo bajo bloqueo."""
+        _require_admin_o_cajero(session, id_usuario)
+        return _motivo_turno_ya_abierto(session, id_usuario)
+
+    @staticmethod
+    def abrir_caja(session: Session, id_caja: int, id_usuario: int, saldo_apertura) -> Caja:
+        _require_admin_o_cajero(session, id_usuario)
+        aplicar_lock_timeout(session)
+        try:
+            # Primero el bloqueo global de aperturas y despues la fila: siempre en ese orden.
+            _bloquear_aperturas_de_caja(session)
+            # WITH (UPDLOCK, ROWLOCK): mismo patron que C1/C18 -- bloquea la fila hasta el
+            # commit para que una segunda apertura/cierre concurrente sobre la misma caja
+            # espere en vez de leer el mismo estado stale y pisar el saldo_apertura ya fijado
+            # (C22).
+            caja = session.execute(
+                select(Caja)
+                .where(Caja.id_caja == id_caja)
+                .with_hint(Caja, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql")
+            ).scalar_one_or_none()
+            if caja is None:
+                raise ValueError("Caja no encontrada")
+            if caja.fecha_apertura is not None and caja.fecha_cierre is None:
+                raise ValueError(f"La caja '{caja.nombre_caja}' ya esta abierta {_describir_turno(caja)}")
+            motivo = _motivo_turno_ya_abierto(session, id_usuario)
+            if motivo is not None:
+                raise ValueError(motivo)
+        except ValueError:
+            # El rollback suelta los bloqueos ya: quien llama muestra el aviso con la sesion abierta.
+            session.rollback()
+            raise
 
         caja.fecha_apertura = datetime.now()
         caja.fecha_cierre = None
@@ -511,6 +673,7 @@ class CajaService:
         caja.saldo_cierre = None
         caja.estado_caja = "ABIERTA"
         caja.id_usuario = id_usuario
+        caja.equipo = _equipo_actual()
 
         try:
             session.commit()
@@ -542,7 +705,7 @@ class CajaService:
 
     @staticmethod
     def cerrar_caja(session: Session, id_caja: int, id_usuario_cierre: int) -> Caja:
-        _require_admin(session, id_usuario_cierre)
+        _require_admin_o_cajero(session, id_usuario_cierre)
         aplicar_lock_timeout(session)
         # Ver el comentario de abrir_caja() -- mismo patron.
         caja = session.execute(
@@ -611,6 +774,7 @@ class CajaService:
                     "saldo_apertura": caja.saldo_apertura,
                     "saldo_cierre": caja.saldo_cierre,
                     "cantidad_movimientos": cantidad_movimientos,
+                    "equipo": caja.equipo,
                 }
             )
         return resultado

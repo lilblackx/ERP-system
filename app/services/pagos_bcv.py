@@ -1,6 +1,8 @@
 import logging
+import re
 from datetime import date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, joinedload
@@ -25,8 +27,8 @@ from app.services.db_utils import (
     traducir_error_trigger,
 )
 from app.services.moneda_cuentas import tasa_del_abono
-from app.services.notas_credito import NotaCreditoService
-from app.services.paginacion import paginar
+from app.services.notas_credito import NotaCreditoService, descripcion_abono_saldo_favor
+from app.services.paginacion import paginar, paginar_lista
 from app.services.permisos import require_permiso
 from app.services.tesoreria import BancoService, CajaService
 from app.utils.decimal_utils import to_decimal
@@ -55,6 +57,7 @@ class PagoBCVService:
         id_caja: int | None = None,
         id_tasa: int | None = None,
         referencia: str | None = None,
+        descripcion: str | None = None,
         fecha_pago: date | datetime | None = None,
         id_usuario: int | None = None,
     ):
@@ -126,6 +129,7 @@ class PagoBCVService:
                 id_caja=id_caja,
                 id_tasa=id_tasa,
                 referencia=referencia,
+                descripcion=descripcion,
                 fecha_pago=fecha_pago,
                 id_usuario=id_usuario,
             )
@@ -152,6 +156,7 @@ class PagoBCVService:
         id_caja: int | None = None,
         id_tasa: int | None = None,
         referencia: str | None = None,
+        descripcion: str | None = None,
         fecha_pago: date | datetime | None = None,
         id_usuario: int | None = None,
     ) -> PagoCobroBCV:
@@ -197,6 +202,7 @@ class PagoBCVService:
             monto_bolivares=(to_decimal(monto_bolivares) if monto_bolivares is not None else None),
             tasa_cambio=to_decimal(tasa_cambio) if tasa_cambio is not None else None,
             referencia=referencia,
+            descripcion=descripcion,
             fecha_pago=fecha_pago,
             creado_por=id_usuario,
         )
@@ -205,10 +211,12 @@ class PagoBCVService:
 
         factura = cuenta.factura
         cliente = factura.cliente if factura else None
-        descripcion = f"Cobro a cliente BCV: {cliente.nombre_razon_social if cliente else 'Desconocido'}"
+        descripcion_mov = f"Cobro a cliente BCV: {cliente.nombre_razon_social if cliente else 'Desconocido'}"
         if factura is not None and factura.numero_factura:
-            descripcion += f" - Fact. {factura.numero_factura}"
-        descripcion = descripcion[:255]
+            descripcion_mov += f" - Fact. {factura.numero_factura}"
+        if descripcion:
+            descripcion_mov += f" - {descripcion}"
+        descripcion_mov = descripcion_mov[:255]
 
         if id_cuenta_bancaria is not None:
             session.add(
@@ -221,7 +229,7 @@ class PagoBCVService:
                     id_tasa=id_tasa,
                     fecha_movimiento=fecha_pago,
                     referencia_movimiento=referencia,
-                    descripcion_movimiento=descripcion,
+                    descripcion_movimiento=descripcion_mov,
                     creado_por=id_usuario,
                     fecha_creacion=datetime.now(),
                     id_pago_cobro_bcv=pago.id_pago_cobro_bcv,
@@ -232,7 +240,7 @@ class PagoBCVService:
                 CajaMovimiento(
                     id_caja=id_caja,
                     tipo_movimiento="entrada",
-                    descripcion_movimiento=descripcion,
+                    descripcion_movimiento=descripcion_mov,
                     monto_movimiento=monto,
                     fecha_registro=fecha_pago,
                     creado_por=id_usuario,
@@ -256,6 +264,7 @@ class PagoBCVService:
         id_caja: int | None = None,
         id_tasa: int | None = None,
         referencia: str | None = None,
+        descripcion: str | None = None,
         fecha_pago: date | datetime | None = None,
         id_usuario: int | None = None,
     ):
@@ -273,6 +282,7 @@ class PagoBCVService:
             id_caja=id_caja,
             id_tasa=id_tasa,
             referencia=referencia,
+            descripcion=descripcion,
             fecha_pago=fecha_pago,
             id_usuario=id_usuario,
         )
@@ -398,7 +408,6 @@ class PagoBCVService:
                 Cliente.id_cliente,
                 Cliente.nombre_razon_social,
                 func.sum(CuentaPorCobrarBCV.saldo_pendiente).label("saldo_pendiente_total"),
-                func.sum(CuentaPorCobrarBCV.saldo_favor).label("saldo_favor_total"),
                 func.count(CuentaPorCobrarBCV.id_cuenta_por_cobrar).label("cantidad_cuentas"),
                 func.min(CuentaPorCobrarBCV.fecha_vencimiento).label("fecha_vencimiento_min"),
                 func.min(CuentaPorCobrarBCV.fecha_emision).label("fecha_emision_min"),
@@ -447,7 +456,47 @@ class PagoBCVService:
         # Solo mostrar clientes con saldo pendiente > 0
         query = query.having(func.sum(CuentaPorCobrarBCV.saldo_pendiente) > 0)
 
-        resultado = paginar(query, pagina, por_pagina, Cliente.nombre_razon_social, Cliente.id_cliente)
+        # Deuda de TODOS los clientes filtrados (todas las paginas), para el rotulo superior del panel -- `items`
+        # solo trae la pagina pedida. Se suma en la base sobre la misma consulta, antes de paginarla.
+        clientes_filtrados = query.subquery()
+        saldo_total_general = session.query(
+            func.coalesce(func.sum(clientes_filtrados.c.saldo_pendiente_total), 0)
+        ).scalar()
+        # Saldo a favor BCV (sale de las notas; la columna saldo_favor de las cuentas BCV no la escribe nadie). Sin
+        # filtro de estado cuenta tambien a quien no debe nada en BCV, y sale en el listado: igual que el panel normal.
+        saldos_a_favor = NotaCreditoService.saldos_a_favor_por_cliente(
+            session, [id_cliente] if id_cliente else None, es_bcv=True
+        )
+        con_deuda = query.order_by(Cliente.nombre_razon_social, Cliente.id_cliente).all()
+        ids_con_deuda = {fila.id_cliente for fila in con_deuda}
+        solo_favor = []
+        sin_deuda = [] if estado else sorted(set(saldos_a_favor) - ids_con_deuda)
+        for inicio in range(0, len(sin_deuda), 1000):
+            consulta = session.query(Cliente).filter(Cliente.id_cliente.in_(sin_deuda[inicio : inicio + 1000]))
+            if id_vendedor:
+                consulta = consulta.filter(Cliente.vendedor_cliente == id_vendedor)
+            if busqueda:
+                consulta = consulta.filter(contiene(session, Cliente.nombre_razon_social, patron_contiene(busqueda)))
+            solo_favor.extend(
+                SimpleNamespace(
+                    id_cliente=cliente.id_cliente,
+                    nombre_razon_social=cliente.nombre_razon_social,
+                    saldo_pendiente_total=None,
+                    cantidad_cuentas=0,
+                    fecha_vencimiento_min=None,
+                    fecha_emision_min=None,
+                    dias_credito_min=None,
+                    saldo_vencido_bcv=None,
+                )
+                for cliente in consulta.all()
+            )
+        saldos_filtrados = [
+            saldos_a_favor[i] for i in [*ids_con_deuda, *(f.id_cliente for f in solo_favor)] if i in saldos_a_favor
+        ]
+        # Primero quienes deben (en el orden de la base) y despues quienes solo tienen dinero a favor, por nombre.
+        solo_favor.sort(key=lambda fila: (fila.nombre_razon_social.casefold(), fila.id_cliente))
+
+        resultado = paginar_lista([*con_deuda, *solo_favor], pagina, por_pagina)
         total = resultado["total"]
         logger.info(
             f"BCV - Listar cuentas agrupadas: estado filtro={estado}, busqueda={busqueda}, total clientes={total}"
@@ -461,12 +510,14 @@ class PagoBCVService:
             # Determinar estado visual basado en la fecha de vencimiento más antigua
             fecha_venc_min = row.fecha_vencimiento_min
             estado_visual = "pendiente"
-            if fecha_venc_min and fecha_venc_min < hoy:
+            if not row.cantidad_cuentas:
+                estado_visual = "a favor"  # no debe nada: esta en el listado por su saldo a favor
+            elif fecha_venc_min and fecha_venc_min < hoy:
                 estado_visual = "vencida"
 
             # Crear objeto simple con los datos agrupados
             saldo_pendiente = Decimal(str(row.saldo_pendiente_total)) if row.saldo_pendiente_total else Decimal("0.00")
-            saldo_favor = Decimal(str(row.saldo_favor_total)) if row.saldo_favor_total else Decimal("0.00")
+            saldo_favor = saldos_a_favor.get(row.id_cliente, Decimal("0.00"))
             saldo_vencido = Decimal(str(row.saldo_vencido_bcv)) if row.saldo_vencido_bcv else Decimal("0.00")
 
             item = type(
@@ -490,7 +541,14 @@ class PagoBCVService:
 
         logger.info(f"BCV - Clientes agrupados recuperados: {len(items)}")
 
-        return {**resultado, "items": items}
+        return {
+            **resultado,
+            "items": items,
+            "saldo_total_general": Decimal(str(saldo_total_general)).quantize(Decimal("0.01")),
+            "clientes_con_deuda": len(con_deuda),
+            "saldo_favor_general": sum(saldos_filtrados, Decimal("0.00")),
+            "clientes_con_saldo_favor": len(saldos_filtrados),
+        }
 
     @staticmethod
     def aplicar_abono_general_cliente_bcv(
@@ -503,6 +561,7 @@ class PagoBCVService:
         id_caja: int | None = None,
         id_tasa: int | None = None,
         referencia: str | None = None,
+        descripcion: str | None = None,
         id_usuario: int | None = None,
         moneda_pago: str | None = None,
     ) -> dict:
@@ -523,6 +582,7 @@ class PagoBCVService:
             id_caja: ID de caja (opcional)
             id_tasa: ID del registro de tasa (opcional)
             referencia: Referencia del pago (opcional)
+            descripcion: Descripcion libre del abono, queda en cada pago creado (opcional)
             id_usuario: ID del usuario que realiza la operación
 
         Returns:
@@ -590,9 +650,14 @@ class PagoBCVService:
             logger.error(f"BCV - Error al obtener cuentas pendientes: {e}")
             raise ValueError(f"Error al obtener cuentas pendientes: {str(e)}") from e
 
-        # Validar que el cliente tenga facturas pendientes (antes de cualquier otra operación)
-        if not cuentas_pendientes:
-            raise ValueError("el cliente no tiene facturas pendientes BCV")
+        # Sin facturas BCV pendientes el abono igual se acepta: no hay nada que amortizar,
+        # asi que el 100% queda como saldo a favor (nota de credito) mas abajo -- mismo
+        # camino que el sobreabono. La caja/banco si recibe el dinero completo.
+        sin_deuda = not cuentas_pendientes
+        if sin_deuda:
+            logger.info(
+                f"BCV - Abono general a cliente {id_cliente} sin facturas pendientes: todo queda como saldo a favor"
+            )
 
         # Calcular total de deuda
         try:
@@ -610,6 +675,7 @@ class PagoBCVService:
         # Iniciar transacción
         try:
             facturas_actualizadas = []
+            pagos_creados = []
             monto_restante = monto_a_aplicar
             # Misma fecha para todos los pagos del abono: es lo que permite al estado de
             # cuenta reconocer que las filas son UN solo abono y no varios pagos sueltos.
@@ -655,20 +721,23 @@ class PagoBCVService:
 
                 # Un pago por cada factura afectada, con su ingreso en caja/banco: sin esto el
                 # abono bajaba los saldos pero el dinero no quedaba registrado en ningun lado.
-                PagoBCVService._registrar_pago_bcv(
-                    session,
-                    cuenta,
-                    monto_aplicar,
-                    metodo_pago=metodo_pago,
-                    moneda="USD",
-                    monto_bolivares=monto_aplicado_bs,
-                    tasa_cambio=tasa_cambio.quantize(Decimal("0.01")) if tasa_cambio else None,
-                    id_cuenta_bancaria=id_cuenta_bancaria,
-                    id_caja=id_caja,
-                    id_tasa=id_tasa,
-                    referencia=referencia,
-                    fecha_pago=fecha_pago_abono,
-                    id_usuario=id_usuario,
+                pagos_creados.append(
+                    PagoBCVService._registrar_pago_bcv(
+                        session,
+                        cuenta,
+                        monto_aplicar,
+                        metodo_pago=metodo_pago,
+                        moneda="USD",
+                        monto_bolivares=monto_aplicado_bs,
+                        tasa_cambio=tasa_cambio.quantize(Decimal("0.01")) if tasa_cambio else None,
+                        id_cuenta_bancaria=id_cuenta_bancaria,
+                        id_caja=id_caja,
+                        id_tasa=id_tasa,
+                        referencia=referencia,
+                        descripcion=descripcion,
+                        fecha_pago=fecha_pago_abono,
+                        id_usuario=id_usuario,
+                    )
                 )
 
                 # Actualizar observaciones de la factura si existe (truncando si es necesario)
@@ -698,6 +767,14 @@ class PagoBCVService:
                 # Actualizar monto restante
                 monto_restante -= monto_aplicar
 
+            # La caja y el banco registran UN solo ingreso por el abono: _registrar_pago_bcv
+            # crea un movimiento por cada cuenta amortizada y aqui se fusionan -- el dinero
+            # entro una sola vez, no por factura.
+            if id_caja is not None:
+                PagoBCVService._consolidar_movimientos_caja_abono(session, pagos_creados)
+            if id_cuenta_bancaria is not None:
+                PagoBCVService._consolidar_movimientos_banco_abono(session, pagos_creados)
+
             # Si hay sobreabono, crear nota de crédito como saldo a favor del cliente
             nota_credito_id = None
             # Si algo de esto falla, falla todo el abono: antes se tragaba el error y el
@@ -708,20 +785,35 @@ class PagoBCVService:
                 cliente = session.get(Cliente, id_cliente)
                 if cliente is None:
                     raise ValueError("Cliente no encontrado")
+                cuenta_destino = cuenta_bancaria if id_cuenta_bancaria is not None else None
                 nota_credito = NotaCreditoService._crear_nota_credito_cliente(
                     session,
                     id_cliente=id_cliente,
                     id_factura_origen=None,
                     monto=saldo_restante,
-                    motivo=f"Sobreabono BCV por pago en exceso - {metodo_pago}",
+                    # El motivo es la descripcion del saldo a favor: como entro el
+                    # dinero (Bs./tasa/banco, Zelle, USDT), no un texto generico.
+                    motivo=descripcion_abono_saldo_favor(
+                        metodo_pago,
+                        cuenta_destino,
+                        (saldo_restante * tasa_cambio).quantize(Decimal("0.01")) if tasa_cambio else None,
+                        tasa_cambio,
+                    ),
                     id_usuario=id_usuario,
+                    # Vinculo con el abono: el estado de cuenta suma este monto a la
+                    # fila del pago para mostrar lo exacto que el cliente entrego.
+                    fecha_pago_origen=fecha_pago_abono,
+                    es_bcv=True,
                 )
                 nota_credito_id = nota_credito.id_nota_credito
 
                 # El excedente tambien entro a la caja/cuenta (queda como saldo a favor
                 # del cliente en la nota de credito) -- si no se registra, la caja/banco
                 # quedaria corta por esa diferencia.
-                descripcion_sobreabono = f"Sobreabono BCV (saldo a favor) de {cliente.nombre_razon_social}"[:255]
+                descripcion_sobreabono = f"Sobreabono BCV (saldo a favor) de {cliente.nombre_razon_social}"
+                if descripcion:
+                    descripcion_sobreabono += f" - {descripcion}"
+                descripcion_sobreabono = descripcion_sobreabono[:255]
                 if id_cuenta_bancaria is not None:
                     BancoService._registrar_ingreso_excedente(
                         session,
@@ -796,3 +888,57 @@ class PagoBCVService:
                 raise  # la UI lo reintenta (reintentar_en_deadlock); envuelto en ValueError nunca lo veia
             logger.error(f"BCV - Error al aplicar abono general: {e}")
             raise ValueError(f"Error al aplicar abono general BCV: {str(e)}") from e
+
+    @staticmethod
+    def _consolidar_movimientos_caja_abono(session: Session, pagos: list[PagoCobroBCV]) -> None:
+        """Un abono general genera un pagos_cobros_bcv por cada cuenta amortizada y
+        _registrar_pago_bcv crea un caja_movimientos por cada uno. La caja debe mostrar UN
+        solo ingreso por el dinero recibido: se conserva el primer movimiento con la suma
+        de todos y se eliminan los demas (mismo cliente, fecha, referencia y descripcion,
+        asi que el texto queda identico)."""
+        if len(pagos) < 2:
+            return
+        movimientos = (
+            session.query(CajaMovimiento)
+            .filter(CajaMovimiento.id_pago_cobro_bcv.in_([p.id_pago_cobro_bcv for p in pagos]))
+            .order_by(CajaMovimiento.id_movimiento)
+            .all()
+        )
+        if len(movimientos) < 2:
+            return
+        primero = movimientos[0]
+        primero.monto_movimiento = sum((m.monto_movimiento or Decimal("0")) for m in movimientos)
+        # El texto de cada movimiento nombra su factura (" - Fact. FV-..."); el consolidado
+        # cubre varias, asi que se quita ese segmento y queda cliente + descripcion del abono.
+        primero.descripcion_movimiento = re.sub(
+            r"\s+-\s+Fact\.\s+.+?(?=\s+-\s|$)", "", primero.descripcion_movimiento or ""
+        )[:255]
+        for movimiento in movimientos[1:]:
+            session.delete(movimiento)
+        session.flush()
+
+    @staticmethod
+    def _consolidar_movimientos_banco_abono(session: Session, pagos: list[PagoCobroBCV]) -> None:
+        """Igual que _consolidar_movimientos_caja_abono pero para banco_movimientos:
+        un solo 'abono' por el monto total del abono, no uno por cuenta amortizada."""
+        if len(pagos) < 2:
+            return
+        movimientos = (
+            session.query(BancoMovimiento)
+            .filter(BancoMovimiento.id_pago_cobro_bcv.in_([p.id_pago_cobro_bcv for p in pagos]))
+            .order_by(BancoMovimiento.id_movimiento)
+            .all()
+        )
+        if len(movimientos) < 2:
+            return
+        primero = movimientos[0]
+        primero.monto_movimiento = sum((m.monto_movimiento or Decimal("0")) for m in movimientos)
+        if any(m.monto_bolivares is not None for m in movimientos):
+            primero.monto_bolivares = sum((m.monto_bolivares or Decimal("0")) for m in movimientos)
+        # Mismo motivo que en caja: el consolidado cubre varias facturas, no se nombra una.
+        primero.descripcion_movimiento = re.sub(
+            r"\s+-\s+Fact\.\s+.+?(?=\s+-\s|$)", "", primero.descripcion_movimiento or ""
+        )[:255]
+        for movimiento in movimientos[1:]:
+            session.delete(movimiento)
+        session.flush()

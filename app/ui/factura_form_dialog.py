@@ -9,8 +9,9 @@ from decimal import ROUND_HALF_UP, Decimal
 from functools import partial
 
 import qtawesome as qta
-from PySide6.QtCore import QDate, QSize, Qt, QTimer
-from PySide6.QtGui import QShowEvent
+from PySide6 import Shiboken
+from PySide6.QtCore import QDate, QEvent, QObject, QSize, Qt, QTimer
+from PySide6.QtGui import QShortcut, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -52,6 +53,7 @@ from app.ui.autorizacion_dialog import AutorizacionDialog
 from app.ui.calendario import preparar_campo_fecha
 from app.ui.carga_asincrona import CargaAsincronaMixin
 from app.ui.cliente_form_dialog import ClienteFormDialog
+from app.ui.confirmacion import Resumen, confirmar_operacion
 from app.ui.message_box import MessageBox
 from app.ui.numeric_inputs import NumericFieldType, NumericLineEdit, formatear_monto
 from app.ui.pago_linea_dialog import METODOS_PAGO, MONEDAS, PagoLineaDialog
@@ -94,6 +96,20 @@ logger = logging.getLogger(__name__)
 _ETIQUETAS_METODO = {valor: etiqueta for etiqueta, valor in METODOS_PAGO}
 
 
+def texto_saldo_a_favor_aplicado(aplicado: list[dict] | None, saldo_por_cobrar) -> str:
+    """Lo que se le dice a quien facturó: de qué notas (y desde cuándo) salió el dinero y qué queda por cobrar."""
+    if not aplicado:
+        return ""
+    lineas = ["Se aplicó saldo a favor del cliente:"]
+    for uso in aplicado:
+        resto = uso["saldo_restante_nota"]
+        queda = f"le quedan ${resto:,.2f}" if resto > 0 else "quedó agotada"
+        lineas.append(f"• {uso['descripcion']}: ${uso['monto']:,.2f} ({queda})")
+    if saldo_por_cobrar is not None:
+        lineas.append(f"Queda por cobrar de esta factura: ${saldo_por_cobrar:,.2f}")
+    return "\n".join(lineas)
+
+
 def _tarea_emitir_factura(session: Session, id_usuario: int | None, **datos) -> dict:
     """Corre en el QThread de QueryWorker (ver app/ui/workers.py), con su PROPIA sesion
     (nunca self.session del dialogo -- las sesiones de SQLAlchemy no son thread-safe).
@@ -130,6 +146,9 @@ def _tarea_emitir_factura(session: Session, id_usuario: int | None, **datos) -> 
         "factura": factura,
         "id_factura": factura.id_factura,
         "numero_factura": factura.numero_factura,
+        "aviso_saldo_favor": texto_saldo_a_favor_aplicado(
+            getattr(factura, "saldo_a_favor_aplicado", None), getattr(factura, "saldo_por_cobrar_al_emitir", None)
+        ),
     }
 
 
@@ -340,6 +359,7 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         # (se cerro con el hilo de emision) y no se puede leer de forma segura desde el caller.
         self.id_factura_emitida: int | None = None
         self.numero_factura_emitida: str | None = None
+        self.aviso_saldo_favor = ""
         # Guarda la referencia mientras corre -- si se pierde, Python puede recolectar
         # el QThread a mitad de ejecucion (ver docstring de QueryWorker). El flag bloquea
         # reject()/closeEvent() mientras tanto: sin el, Esc o la X de la ventana podrian
@@ -351,6 +371,8 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         self._motivo_descuento: str | None = None
         self._id_autorizador_dias_credito: int | None = None
         self._motivo_dias_credito: str | None = None
+        self._id_autorizador_facturas_vencidas: int | None = None
+        self._motivo_facturas_vencidas: str | None = None
         self._id_autorizador_vuelto: int | None = None
         self._referencia_vuelto: str | None = None
         self._cajas_abiertas_vuelto: list = []
@@ -390,6 +412,59 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         self._toggle_credito()
         if self.pedido is not None:
             self._precargar_pedido(self.pedido)
+        else:
+            self._restaurar_pedido_guardado()
+
+    # Carrito guardado al cerrar el dialogo con items y responder "Si" a "¿Desea
+    # mantener el pedido?" -- la proxima vez que se abra Nueva Factura se restauran
+    # tal cual (el dialogo se crea nuevo en cada apertura, ver facturacion_panel).
+    # Es estado de clase (vive lo que la app), asi que se guarda junto al id del usuario
+    # que lo armo: otro cajero que abra la factura en la misma sesion no debe heredar
+    # el carrito del anterior.
+    _pedido_guardado: tuple[int | None, list] | None = None
+    _aviso_pedido_restaurado: str | None = None
+
+    def _restaurar_pedido_guardado(self) -> None:
+        guardado = FacturaFormDialog._pedido_guardado
+        if not guardado:
+            return
+        id_usuario_dueno, items = guardado
+        if id_usuario_dueno != self.id_usuario:
+            # Pedido de otro usuario: se deja intacto para cuando ese usuario vuelva.
+            return
+        FacturaFormDialog._pedido_guardado = None
+        vigentes, descartados = [], []
+        for item in items or []:
+            (vigentes if self._precio_de_lista_vigente(item) else descartados).append(item)
+        if descartados:
+            # Se avisa al mostrarse el dialogo (showEvent), no desde el constructor: un aviso modal
+            # aqui saldria antes de que la ventana exista.
+            nombres = "\n".join(f"• {it['nombre_producto']}" for it in descartados)
+            self._aviso_pedido_restaurado = (
+                "El precio de estos productos cambió desde que se guardó el pedido, así que no se "
+                f"restauraron. Agrégalos de nuevo para tomar el precio vigente:\n\n{nombres}"
+            )
+        if not vigentes:
+            return
+        self.items = [dict(it) for it in vigentes]
+        self._refrescar_tabla_items()
+
+    def _precio_de_lista_vigente(self, item: dict) -> bool:
+        """True si el precio de lista del producto sigue siendo el que tenia cuando la linea entro al
+        carrito. El precio de la linea puede ser uno editado a mano (se respeta, igual que antes de
+        guardar: la autorizacion de precio bajo lista se pide al emitir), pero si la lista cambio, un
+        precio viejo restaurado a ciegas facturaria a un valor que ya no existe. Ante la duda (producto
+        sin precio, error al consultarlo) la linea no se restaura: volver a agregarla es barato."""
+        try:
+            precio = PrecioService.obtener_precio(self.session, item["id_producto"], id_usuario=self.id_usuario)
+        except Exception:
+            logger.warning("No se pudo validar el precio del producto %s al restaurar el pedido", item["id_producto"])
+            return False
+        actual = float(precio.precio_venta) if precio else None
+        guardado = item.get("precio_lista")
+        if actual is None or guardado is None:
+            return actual is None and guardado is None
+        return abs(actual - float(guardado)) < 0.0001
 
     def showEvent(self, event: QShowEvent) -> None:
         # El primer pintado de este dialogo (el mas denso de la app: 4 tarjetas con
@@ -399,6 +474,13 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         # diferido apenas se muestra, sin esperar a que el usuario lo note.
         super().showEvent(event)
         QTimer.singleShot(0, self.update)
+        if self._aviso_pedido_restaurado:
+            aviso, self._aviso_pedido_restaurado = self._aviso_pedido_restaurado, None
+            QTimer.singleShot(0, partial(self._mostrar_aviso_pedido, aviso))
+
+    def _mostrar_aviso_pedido(self, aviso: str) -> None:
+        if Shiboken.isValid(self):
+            MessageBox.warning(self, "Pedido restaurado", aviso)
 
     # ── Construcción de la UI ─────────────────────────────────────────────
 
@@ -570,9 +652,15 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         self.btn_nuevo_cliente.setIcon(qta.icon("fa5s.plus", color=COLOR_PRIMARY))
         self.btn_nuevo_cliente.setFixedSize(30, 30)
         self.btn_nuevo_cliente.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_nuevo_cliente.setToolTip("Crear nuevo cliente")
+        # Sin esto el boton queda como "default" del dialogo (autoDefault) y cualquier
+        # Enter en cualquier campo lo activa, abriendo el dialogo de nuevo cliente.
+        self.btn_nuevo_cliente.setAutoDefault(False)
+        self.btn_nuevo_cliente.setToolTip("Crear nuevo cliente (F1)")
         self.btn_nuevo_cliente.setObjectName("BtnNuevoCliente")
         self.btn_nuevo_cliente.clicked.connect(self._abrir_nuevo_cliente)
+        # F1 abre el mismo dialogo de nuevo cliente desde cualquier campo de la factura
+        # (atajo pedido por el usuario: no hay que buscar el boton "+").
+        QShortcut(Qt.Key.Key_F1, self, activated=self._abrir_nuevo_cliente)
 
         cliente_buscar_hbox = QHBoxLayout()
         cliente_buscar_hbox.setSpacing(6)
@@ -696,6 +784,16 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         )
         self.lbl_alerta_credito.hide()
         layout.addWidget(self.lbl_alerta_credito)
+
+        # Saldo a favor del cliente: antes de facturar se ve de que notas saldra y cuanto quedara por pagar.
+        self.lbl_saldo_favor = QLabel()
+        self.lbl_saldo_favor.setWordWrap(True)
+        self.lbl_saldo_favor.setStyleSheet(
+            "background-color: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE;"
+            " border-radius: 6px; padding: 6px 10px; font-size: 12px; font-weight: 600;"
+        )
+        self.lbl_saldo_favor.hide()
+        layout.addWidget(self.lbl_saldo_favor)
 
         return card
 
@@ -990,13 +1088,15 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         self.producto_combo.setMinimumWidth(220)
         self.producto_combo.currentIndexChanged.connect(self._on_producto_cambiado)
 
-        self.cantidad_input = NumericLineEdit(NumericFieldType.QUANTITY, min_value=Decimal("0.01"))
-        self.cantidad_input.set_value(1)
+        # allow_empty: el campo arranca vacio (equivale a 0 -- _agregar_item lo valida
+        # como cantidad invalida si se intenta agregar sin tipear). Antes arrancaba en 1.
+        self.cantidad_input = NumericLineEdit(NumericFieldType.QUANTITY, min_value=Decimal("0.01"), allow_empty=True)
         self.cantidad_input.setFixedHeight(32)
         self.cantidad_input.setFixedWidth(100)
-        # Enter en Cantidad o Precio agrega directo -- ya se vio/confirmo el producto en
-        # el combo antes de llegar aca, cerrando el ciclo escaneo/tipeo -> agregar sin
-        # tocar el mouse (auditoria UX de facturacion, cajero).
+        # Enter en Cantidad o Precio agrega el item al carrito y devuelve el foco a la
+        # barra de busqueda -- ya se vio/confirmo el producto en el combo antes de llegar
+        # aca, cerrando el ciclo escaneo/tipeo -> agregar -> escaneo/tipeo sin tocar el
+        # mouse (auditoria UX de facturacion, cajero).
         self.cantidad_input.returnPressed.connect(self._agregar_item)
 
         self.precio_input = NumericLineEdit(NumericFieldType.AMOUNT, min_value=Decimal("0.01"), prefix="$ ")
@@ -1011,6 +1111,11 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         self.btn_agregar_item.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_agregar_item.setAutoDefault(False)
         self.btn_agregar_item.clicked.connect(self._agregar_item)
+        # QPushButton solo responde a Enter/Return cuando es el boton por defecto del
+        # dialogo (y setAutoDefault(False) lo excluye a proposito para no robar el Enter
+        # de los demas campos). Con el foco en el propio boton, Enter debe agregar el
+        # item igual que los campos cantidad/precio/nota -- se intercepta aqui.
+        self.btn_agregar_item.installEventFilter(self)
 
         fila_agregar.addWidget(self.producto_buscar_input, stretch=1)
         fila_agregar.addWidget(self.producto_combo, stretch=2)
@@ -1348,6 +1453,7 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         es_credito = self.condicion_combo.currentData() == "credito"
         es_contado = self.condicion_combo.currentData() == "contado"
         id_cliente = self.cliente_combo.currentData()
+        self.lbl_saldo_favor.hide()
         if not es_credito or id_cliente is None:
             self.lbl_alerta_credito.hide()
             if es_contado and self.tabs.currentIndex() == self._idx_tab_pagos:
@@ -1367,23 +1473,48 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
             return
 
         try:
-            info = VentaService.consultar_limite_disponible(self.session, id_cliente, id_usuario=self.id_usuario)
+            info = VentaService.consultar_limite_disponible(
+                self.session, id_cliente, id_usuario=self.id_usuario, es_bcv=self._factura_es_bcv()
+            )
         except (ValueError, PermisoDenegadoError):
             self.lbl_alerta_credito.hide()
             self.btn_emitir.setEnabled(True)
             return
 
         total_carrito = self._total_factura_actual()
-        if total_carrito > float(info["disponible"]):
+        saldo_aplicable = self._mostrar_saldo_a_favor(info, total_carrito)
+        if total_carrito - saldo_aplicable > float(info["disponible"]) + 0.005:
+            con_saldo = (
+                f" (${total_carrito - saldo_aplicable:,.2f} después de su saldo a favor)" if saldo_aplicable else ""
+            )
             self.lbl_alerta_credito.setText(
                 f"Este cliente tiene ${float(info['disponible']):,.2f} disponibles de crédito y la "
-                f"factura suma ${total_carrito:,.2f}. No se podrá emitir a crédito."
+                f"factura suma ${total_carrito:,.2f}{con_saldo}. No se podrá emitir a crédito."
             )
             self.lbl_alerta_credito.show()
             self.btn_emitir.setEnabled(False)
         else:
             self.lbl_alerta_credito.hide()
             self.btn_emitir.setEnabled(True)
+
+    def _mostrar_saldo_a_favor(self, info: dict, total_carrito: float) -> float:
+        """Avisa del saldo a favor que se aplicará al emitir y devuelve cuánto de esta factura quedará cubierto."""
+        saldo = float(info.get("saldo_a_favor") or 0)
+        if saldo <= 0:
+            return 0.0
+        notas = "\n".join(f"• {nota['descripcion']}: ${float(nota['saldo']):,.2f}" for nota in info["notas_a_favor"])
+        aplicable = min(saldo, total_carrito)
+        if total_carrito > 0:
+            efecto = (
+                f"Al emitir se aplicará automáticamente ${aplicable:,.2f}, empezando por la nota más antigua. "
+                f"Quedará por pagar ${total_carrito - aplicable:,.2f}."
+            )
+        else:
+            efecto = "Se aplicará automáticamente al emitir, empezando por la nota más antigua."
+        cartera = " BCV" if self._factura_es_bcv() else ""
+        self.lbl_saldo_favor.setText(f"Saldo a favor{cartera} del cliente: ${saldo:,.2f}. {efecto}\n{notas}")
+        self.lbl_saldo_favor.show()
+        return aplicable
 
     def _pagos_cubren_total(self) -> bool:
         total_pagado = sum(self._convertir_pago_a_usd(pago) for pago in self.pagos)
@@ -1519,6 +1650,12 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         if producto is None:
             producto = self.session.get(Inventario, id_producto)
         return bool(producto is not None and producto.articulo_bcv)
+
+    def _factura_es_bcv(self) -> bool:
+        """Mismo criterio que VentaService.emitir_factura: con porcentaje BCV o con algun articulo BCV, la deuda va
+        en la cartera BCV (y solo puede usar saldo a favor BCV)."""
+        porcentaje = self.porcentaje_bcv_input.get_value() if self.chk_porcentaje_bcv.isChecked() else None
+        return bool(porcentaje and porcentaje > 0) or any(self._es_articulo_bcv(it["id_producto"]) for it in self.items)
 
     def _porcentaje_bcv_para(self, id_producto: int | None) -> float:
         """Porcentaje BCV que se le aplica a este producto: 0 si no hay porcentaje activo en la factura o si
@@ -1702,7 +1839,7 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
 
     def _on_producto_cambiado(self) -> None:
         id_producto = self.producto_combo.currentData()
-        self.cantidad_input.set_value(1)
+        self.cantidad_input.set_value(None)
         if id_producto is None:
             self.precio_input.set_value(0)
             self._precio_lista_actual = None
@@ -2059,8 +2196,35 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         self._on_producto_cambiado()
         # Vuelve el foco a la busqueda para el siguiente item sin tocar el mouse --
         # cierra el ciclo escaneo/tipeo -> agregar -> escaneo/tipeo (auditoria UX de
-        # facturacion, cajero).
-        self.producto_buscar_input.setFocus()
+        # facturacion, cajero). Se difiere un tick porque cuando el alta viene de Enter
+        # en cantidad/precio, NumericLineEdit.keyPressEvent mueve el foco al siguiente
+        # widget del tab-order DESPUES de emitir returnPressed -- sin el singleShot ese
+        # avance automatico pisaria el enfoque en la busqueda. Va por metodo propio y no
+        # por el bound method del widget: si el dialogo ya se destruyo cuando el tick
+        # dispara (teardown de un test procesando eventos), setFocus sobre un objeto C++
+        # muerto es fatal -- aqui se sale limpio.
+        QTimer.singleShot(0, self._enfocar_busqueda_diferido)
+
+    def _enfocar_busqueda_diferido(self) -> None:
+        try:
+            busqueda = self.producto_buscar_input
+        except RuntimeError:
+            return
+        if Shiboken.isValid(busqueda):
+            busqueda.setFocus()
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        # Enter con el foco en el boton "Agregar": agrega el item seleccionado en los
+        # campos (mismo efecto que returnPressed en cantidad/precio/nota) y el foco
+        # vuelve solo a la barra de busqueda via _agregar_item.
+        if (
+            obj is self.btn_agregar_item
+            and event.type() == QEvent.Type.KeyPress
+            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        ):
+            self._agregar_item()
+            return True
+        return super().eventFilter(obj, event)
 
     def _quitar_item(self, indice: int) -> None:
         if self._carrito_bloqueado:
@@ -2088,7 +2252,7 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
             self.tabla_items.setItem(fila, 1, item_cant)
             item_precio = QTableWidgetItem(f"${item['precio_unitario']:,.2f}")
             item_precio.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            precio_lista = item.get("precio_lista")
+            precio_lista = self._precio_lista_del_item(item)
             if precio_lista is not None and item["precio_unitario"] < precio_lista:
                 item_precio.setForeground(Qt.GlobalColor.red)
                 item_precio.setToolTip(f"Precio de lista: ${precio_lista:,.2f} -- requiere autorizacion")
@@ -2137,9 +2301,26 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
 
     # ── Validación / datos ────────────────────────────────────────────────
 
+    def _precio_lista_del_item(self, item: dict) -> float | None:
+        """Precio de lista del item en la misma unidad en que se vende: por unidad es el
+        precio del bulto dividido entre las unidades de la caja -- el mismo calculo que
+        hace el servicio al validar precio bajo lista (ventas.py) y el que usa la UI al
+        elegir "Unidad". `item["precio_lista"]` guarda siempre el precio de lista del
+        bulto (lo necesita _precio_de_lista_vigente al restaurar un pedido)."""
+        precio_lista = item.get("precio_lista")
+        if precio_lista is None:
+            return None
+        if item.get("tipo_venta") == "unidad":
+            producto = next((p for p in self._productos if p.id_producto == item["id_producto"]), None)
+            unidades = float(producto.cantidad_caja or 0) if producto is not None else 0.0
+            if unidades > 1:
+                precio_lista = precio_lista / unidades
+        return precio_lista
+
     def _requiere_autorizacion_descuento(self) -> bool:
         hay_precio_bajo_lista = any(
-            it.get("precio_lista") is not None and it["precio_unitario"] < it["precio_lista"] for it in self.items
+            self._precio_lista_del_item(it) is not None and it["precio_unitario"] < self._precio_lista_del_item(it)
+            for it in self.items
         )
         return hay_precio_bajo_lista or (self.descuento_input.get_value() or 0) > 0
 
@@ -2267,6 +2448,35 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
             self._id_autorizador_dias_credito = dialogo.usuario_autorizador.id_usuario
             self._motivo_dias_credito = dialogo.motivo
 
+        self._id_autorizador_facturas_vencidas = None
+        self._motivo_facturas_vencidas = None
+        if es_credito:
+            id_cliente = self.cliente_combo.currentData()
+            facturas_vencidas = (
+                VentaService.facturas_vencidas_cliente(self.session, id_cliente) if id_cliente is not None else 0
+            )
+            if facturas_vencidas > 0:
+                mensaje = (
+                    f"Este cliente tiene {facturas_vencidas} factura"
+                    f"{'s' if facturas_vencidas != 1 else ''} vencida"
+                    f"{'s' if facturas_vencidas != 1 else ''} con saldo pendiente. "
+                    "Un supervisor debe autorizar la venta a crédito."
+                )
+                dialogo = AutorizacionDialog(
+                    self.session,
+                    recurso="facturas_vencidas",
+                    accion="crear",
+                    mensaje=mensaje,
+                    titulo="Autorización por facturas vencidas requerida",
+                    motivo_label="Motivo de la autorización",
+                    motivo_max_length=255,
+                    parent=self,
+                )
+                if dialogo.exec() != QDialog.DialogCode.Accepted or dialogo.usuario_autorizador is None:
+                    return
+                self._id_autorizador_facturas_vencidas = dialogo.usuario_autorizador.id_usuario
+                self._motivo_facturas_vencidas = dialogo.motivo
+
         self._id_autorizador_vuelto = None
         self._referencia_vuelto = None
         if es_contado:
@@ -2344,6 +2554,7 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
             self.factura_emitida = resultado["factura"]
             self.id_factura_emitida = resultado.get("id_factura")
             self.numero_factura_emitida = resultado.get("numero_factura")
+            self.aviso_saldo_favor = resultado.get("aviso_saldo_favor", "")
             self.accept()
         else:
             MessageBox.warning(self, resultado["titulo"], resultado["mensaje"])
@@ -2354,6 +2565,42 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
         # tecnico crudo (mismo criterio que el except Exception generico de antes).
         self._finalizar_emision_ui()
         MessageBox.critical(self, "Error", "No se pudo emitir la factura.")
+
+    def done(self, result: int) -> None:
+        # QDialog.done() es el funnel comun de accept()/reject()/closeEvent() -- tanto el
+        # boton Cancelar, Esc como la X de la ventana terminan aqui. Si se sale con
+        # productos en el carrito (y no es una emision exitosa en curso), se pregunta si
+        # se mantiene el pedido: Si lo guarda para restaurarlo en la proxima apertura;
+        # No lo descarta. En ambos casos el dialogo se cierra.
+        # La factura de un pedido no toca el carrito guardado: sus lineas son las del pedido.
+        if self.pedido is not None:
+            super().done(result)
+            return
+        if (
+            result == QDialog.DialogCode.Rejected
+            and not getattr(self, "_emitiendo_factura", False)
+            and self.factura_emitida is None
+            and self.items
+        ):
+            if confirmar_operacion(
+                self,
+                Resumen(
+                    "Pedido en curso",
+                    "Mantener pedido",
+                    icono="fa5s.shopping-cart",
+                    mensaje="¿Desea mantener el pedido?",
+                    cancelar="Descartar",
+                    enter_confirma=True,  # lo seguro es conservar lo que ya se cargo
+                ),
+            ):
+                FacturaFormDialog._pedido_guardado = (self.id_usuario, [dict(it) for it in self.items])
+            else:
+                FacturaFormDialog._pedido_guardado = None
+        elif result == QDialog.DialogCode.Accepted:
+            # Factura emitida: el carrito ya no es un "pedido en curso" -- no debe
+            # restaurarse en la proxima apertura.
+            FacturaFormDialog._pedido_guardado = None
+        super().done(result)
 
     def reject(self) -> None:
         if getattr(self, "_emitiendo_factura", False):
@@ -2407,6 +2654,8 @@ class FacturaFormDialog(CargaAsincronaMixin, QDialog):
             ),
             "motivo_dias_credito": self._motivo_dias_credito,
             "id_autorizador_dias_credito": self._id_autorizador_dias_credito,
+            "motivo_facturas_vencidas": self._motivo_facturas_vencidas,
+            "id_autorizador_facturas_vencidas": self._id_autorizador_facturas_vencidas,
             "metodo_vuelto": metodo_vuelto,
             "id_caja_vuelto": (origen_vuelto[1] if origen_vuelto and metodo_vuelto == "efectivo" else None),
             "id_cuenta_bancaria_vuelto": (origen_vuelto[1] if origen_vuelto and metodo_vuelto != "efectivo" else None),

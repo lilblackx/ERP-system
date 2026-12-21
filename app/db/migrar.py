@@ -9,7 +9,10 @@ from pathlib import Path
 
 from sqlalchemy import text
 
+from app import config
 from app.db.session import engine
+from app.services.db_utils import MENSAJE_ACTUALIZAR
+from app.version import NIVEL_BASE
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent.parent / "migrations"
 
@@ -126,6 +129,34 @@ def aplicar_migraciones(motor=None, migrations_dir: Path | None = None) -> None:
         connection.close()
 
 
+class VersionAnteriorError(RuntimeError):
+    """La base ya la actualizo una version mas nueva que la de esta computadora."""
+
+
+MENSAJE_SERVIDOR_SIN_ACTUALIZAR = (
+    "El servidor todavía no se ha actualizado y esta computadora ya tiene la versión nueva.\n\n"
+    "Actualice primero el servidor y después vuelva a abrir Nexo ERP. No se perdió ninguna información."
+)
+
+
+def _numero(nombre: str) -> int:
+    inicio = re.match(r"\d+", nombre)
+    return int(inicio.group()) if inicio else 0
+
+
+def _la_base_es_mas_nueva(connection, aplicadas: set[str], archivos: list[str]) -> bool:
+    """La base exige un nivel mayor que el de esta app, o tiene migraciones posteriores a la ultima que esta app
+    conoce. Solo cuentan las de numero MAYOR: una migracion antigua que ya no esta en la carpeta (la 0051 se borro)
+    no es una version nueva, y tomarla como tal dejaria a todas las computadoras sin abrir."""
+    ultima_conocida = max((_numero(nombre) for nombre in archivos), default=0)
+    if ultima_conocida and any(_numero(version) > ultima_conocida for version in aplicadas):
+        return True
+    if connection.execute(text("SELECT OBJECT_ID(N'dbo.version_minima_app', N'U')")).scalar() is None:
+        return False
+    exigido = connection.execute(text("SELECT [nivel] FROM dbo.version_minima_app WHERE [id] = 1")).scalar()
+    return exigido is not None and exigido > NIVEL_BASE
+
+
 def verificar_migraciones_al_dia(motor=None, migrations_dir: Path | None = None) -> None:
     """Falla rapido con un mensaje claro si hay migraciones sin aplicar, en vez de dejar
     que el primer servicio que toque una columna/tabla nueva falle mas tarde de forma
@@ -151,8 +182,14 @@ def verificar_migraciones_al_dia(motor=None, migrations_dir: Path | None = None)
         if not aplicadas:
             aplicadas = {"0000_baseline"}
 
-    pendientes = [archivo.name for archivo in sorted(migrations_dir.glob("*.sql")) if archivo.name not in aplicadas]
+        archivos = [archivo.name for archivo in sorted(migrations_dir.glob("*.sql"))]
+        if _la_base_es_mas_nueva(connection, aplicadas, archivos):
+            raise VersionAnteriorError(MENSAJE_ACTUALIZAR)
+
+    pendientes = [nombre for nombre in archivos if nombre not in aplicadas]
     if pendientes:
+        if config.MODO_INSTALACION == "ESTACION":  # la estacion no migra: el que falta actualizar es el servidor
+            raise RuntimeError(MENSAJE_SERVIDOR_SIN_ACTUALIZAR)
         raise RuntimeError(
             "Hay migraciones de schema sin aplicar: "
             + ", ".join(pendientes)

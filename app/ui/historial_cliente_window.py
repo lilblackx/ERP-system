@@ -5,12 +5,12 @@ no combinaba con el resto de dialogos de la app."""
 
 import logging
 from datetime import date, datetime
-from decimal import Decimal
 
 import qtawesome as qta
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QShowEvent
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -30,6 +30,7 @@ from app.services.historial_cliente import (
     VISTA_FACTURAS,
     VISTA_PAGOS,
     VISTA_TODOS,
+    agrupar_pagos_solidos,
     filtrar_historial,
     monto_para_vista,
     obtener_historial_cliente,
@@ -39,14 +40,16 @@ from app.services.historial_cliente import (
 )
 from app.services.notas_credito import NotaCreditoService
 from app.services.permisos import PermisoDenegadoError
+from app.services.reportes import ReporteService
+from app.services.tasas import TasaService
 from app.ui.animaciones import liberar_boton, ocupar_boton
 from app.ui.aplicar_nota_credito_dialog import AplicarNotaCreditoDialog
-from app.ui.carga_asincrona import CargaAsincronaMixin
+from app.ui.carga_asincrona import CargaAsincronaMixin, sesion_para_dialogo
 from app.ui.devolver_nota_credito_dialog import DevolverNotaCreditoDialog
 from app.ui.factura_detalle_dialog import FacturaDetalleDialog, tarea_cargar_factura
 from app.ui.message_box import MessageBox
 from app.ui.pantalla import ajustar_tamano
-from app.ui.permisos_ui import MixinPermisos
+from app.ui.permisos_ui import MixinPermisos, tiene_permiso
 from app.ui.styles import (
     COLOR_BLUE_LIGHTER,
     COLOR_BORDER,
@@ -68,6 +71,7 @@ from app.ui.styles import (
     dar_ancho_a_texto,
 )
 from app.ui.workers import QueryWorker
+from app.utils.decimal_utils import formatear_usd
 
 logger = logging.getLogger(__name__)
 
@@ -143,16 +147,63 @@ ETIQUETAS_TIPO = {
     "pago": "Abono",
     "nota_credito": "Nota Crédito",
     "devolucion_nota_credito": "Devolución NC",
+    "aplicacion_nota_credito": "Abono NC",
 }
+
+# Vista extra del combo "Ver:": el estado de cuenta del cliente (mismo reporte que
+# ReportesPanel -> Estado de Cuenta por Cliente). No usa el historial de
+# obtener_historial_cliente(): sale de ReporteService.estado_cuenta_cliente, que ya
+# agrupa los pagos de un abono general en una sola fila con el monto total.
+VISTA_ESTADO_CUENTA = "estado_cuenta"
+
+# Tipo de cada fila del estado de cuenta -> el "tipo" que guarda _poblar_tabla en UserRole
+# y que _fila_seleccionada_id_factura sabe resolver a un id_factura (doble clic abre el detalle).
+_TIPO_POR_TIPO_ESTADO = {
+    "Factura": "factura",
+}
+COLS_ESTADO_CUENTA = ["Fecha", "Tipo", "Descripción", "Referencia", "Cargo", "Abono", "Saldo"]
+COL_WIDTHS_ESTADO_CUENTA = [1.0, 0.9, 2.2, 1.5, 1.0, 1.0, 1.0]
 
 # Anchos relativos de las columnas en el PDF (12 columnas: Observaciones es la mas ancha).
 COL_WIDTHS_PDF = [0.9, 1.2, 1.3, 0.9, 0.9, 0.9, 0.5, 2.0, 1.0, 1.0, 1.0, 1.0]
 
+_ALINEACION_HISTORIAL = {
+    0: Qt.AlignmentFlag.AlignCenter,
+    1: Qt.AlignmentFlag.AlignCenter,
+    2: Qt.AlignmentFlag.AlignCenter,
+    3: Qt.AlignmentFlag.AlignCenter,
+    4: Qt.AlignmentFlag.AlignCenter,
+    5: Qt.AlignmentFlag.AlignCenter,
+    6: Qt.AlignmentFlag.AlignCenter,
+    7: Qt.AlignmentFlag.AlignLeft,
+    8: Qt.AlignmentFlag.AlignRight,
+    9: Qt.AlignmentFlag.AlignRight,
+    10: Qt.AlignmentFlag.AlignRight,
+    11: Qt.AlignmentFlag.AlignRight,
+}
+_ALINEACION_ESTADO_CUENTA = {
+    0: Qt.AlignmentFlag.AlignLeft,
+    1: Qt.AlignmentFlag.AlignLeft,
+    2: Qt.AlignmentFlag.AlignLeft,
+    3: Qt.AlignmentFlag.AlignLeft,
+    4: Qt.AlignmentFlag.AlignRight,
+    5: Qt.AlignmentFlag.AlignRight,
+    6: Qt.AlignmentFlag.AlignRight,
+}
 
-def _filas_historial_para_exportar(session, id_cliente: int, vista: str = VISTA_TODOS) -> list[list]:
+
+def _filas_historial_para_exportar(
+    session, id_cliente: int, id_usuario: int | None, vista: str = VISTA_TODOS, ocultar_pagadas: bool = False
+) -> list[list]:
     """Filas del historial para Excel/PDF, SOLO las de `vista` (la misma que el usuario ve en pantalla).
     Los montos van como Decimal (numeros), no como texto."""
-    historial = filtrar_historial(obtener_historial_cliente(session, id_cliente), vista)
+    historial = filtrar_historial(obtener_historial_cliente(session, id_cliente, id_usuario), vista)
+    if vista == VISTA_PAGOS:
+        # "Solo pagos" muestra cada abono como un solo monto, no una fila por factura.
+        historial = agrupar_pagos_solidos(historial)
+    historial = _ordenar_historial(
+        historial, _ocultar_facturas_pagadas(vista, ocultar_pagadas), por_fecha=vista == VISTA_TODOS
+    )
     filas = []
     for item in historial:
         tipo = item["tipo_transaccion"]
@@ -168,6 +219,8 @@ def _filas_historial_para_exportar(session, id_cliente: int, vista: str = VISTA_
                 dias_transcurridos = "—"
 
         estado = item["estado_factura"] if tipo in ("factura", "nota_credito", "devolucion_nota_credito") else "—"
+        if _es_factura_pagada(item):
+            estado = ESTADO_PAGADA
 
         filas.append(
             [
@@ -184,7 +237,7 @@ def _filas_historial_para_exportar(session, id_cliente: int, vista: str = VISTA_
                 monto_para_vista(item, vista),
                 item["monto_pagado"] if es_factura else None,
                 item["saldo_factura"] if es_factura else None,
-                None if tipo == "pago" else item["saldo_corrido"],
+                None if tipo in _TIPOS_SIN_SALDO_CORRIDO else item["saldo_corrido"],
             ]
         )
     return filas
@@ -192,20 +245,186 @@ def _filas_historial_para_exportar(session, id_cliente: int, vista: str = VISTA_
 
 def _titulo_excel_historial(cliente_nombre: str | None, vista: str) -> str:
     cliente = ": " + cliente_nombre if cliente_nombre else ""
-    return "Historial del Cliente" + cliente + " - " + ETIQUETAS_VISTA[vista]
+    etiqueta = ETIQUETAS_VISTA.get(vista, "Estado de cuenta")
+    return "Historial del Cliente" + cliente + " - " + etiqueta
 
 
-def _tarea_exportar_historial_excel(session, ruta: str, id_cliente: int, vista: str, cliente_nombre: str | None) -> str:
+ESTADO_PAGADA = "PAGADA"
+
+
+def _es_factura_pagada(item: dict) -> bool:
+    """Factura liquidada: saldo 0 o menos y no anulada (una anulada conserva su estado)."""
+    return item["tipo_transaccion"] == "factura" and item["saldo_factura"] <= 0 and item["estado_factura"] != "ANULADA"
+
+
+def _ocultar_facturas_pagadas(vista: str, ocultar_pagadas: bool) -> bool:
+    """La casilla "Ocultar facturas pagadas" solo aplica a "Todos los movimientos"; "Solo facturas" lista
+    siempre todas las facturas (es justo lo que el usuario pidio ver)."""
+    return ocultar_pagadas and vista == VISTA_TODOS
+
+
+# Filas que no son una factura: no tienen saldo corrido propio.
+_TIPOS_SIN_SALDO_CORRIDO = ("pago", "nota_credito", "aplicacion_nota_credito", "devolucion_nota_credito")
+
+# Desempate de dos movimientos del mismo instante: la causa antes que su efecto.
+_ORDEN_MISMO_INSTANTE = {
+    "factura": 0,
+    "pago": 1,
+    "nota_credito": 2,
+    "aplicacion_nota_credito": 3,
+    "devolucion_nota_credito": 4,
+}
+
+
+def _momento(item: dict) -> datetime:
+    if item.get("momento"):
+        return item["momento"]
+    try:
+        return datetime.strptime(item["fecha"], "%Y-%m-%d %H:%M")
+    except ValueError:
+        return datetime.min
+
+
+def _orden_por_fecha(historial: list) -> list:
+    """Linea de tiempo, de lo mas antiguo a lo mas reciente. Un abono a una factura nunca sale antes que ella."""
+    emision = {i["id_factura"]: _momento(i) for i in historial if i["tipo_transaccion"] == "factura"}
+
+    def clave(item):
+        momento = _momento(item)
+        if item["tipo_transaccion"] in ("pago", "aplicacion_nota_credito"):
+            momento = max(momento, emision.get(item["id_factura"], momento))
+        return momento, _ORDEN_MISMO_INSTANTE[item["tipo_transaccion"]]
+
+    return sorted(historial, key=clave)
+
+
+def _ordenar_historial(historial: list, ocultar_pagadas: bool, por_fecha: bool = False) -> list:
+    """Orden de la tabla del historial. Con `por_fecha` ("Todos los movimientos") cada fila va en su fecha. En las
+    demas vistas:
+
+    - Los abonos/pagos realizados y las facturas ya liquidadas quedan arriba, en su lugar
+      cronologico (los abonos ya no bajan junto a su factura).
+    - Las facturas con saldo pendiente (no anuladas) van al final, de la mas antigua a
+      la mas reciente: es el orden en que el proximo abono FIFO las va a cubrir.
+    - Con `ocultar_pagadas` ("Ocultar facturas pagadas") las liquidadas (saldo 0 o menos)
+      no se listan.
+    """
+    if ocultar_pagadas:
+        historial = [item for item in historial if item["tipo_transaccion"] != "factura" or item["saldo_factura"] > 0]
+    if por_fecha:
+        return _orden_por_fecha(historial)
+    ids_pendientes = {
+        item["id_factura"]
+        for item in historial
+        if item["tipo_transaccion"] == "factura" and item["saldo_factura"] > 0 and item["estado_factura"] != "ANULADA"
+    }
+    if not ids_pendientes:
+        return historial
+    fecha_por_factura = {
+        item["id_factura"]: item["fecha"] or ""
+        for item in historial
+        if item["tipo_transaccion"] == "factura" and item["id_factura"] in ids_pendientes
+    }
+    normales = [
+        item
+        for item in historial
+        if not (item["tipo_transaccion"] == "factura" and item["id_factura"] in ids_pendientes)
+    ]
+    pendientes = sorted(
+        (item for item in historial if item["tipo_transaccion"] == "factura" and item["id_factura"] in ids_pendientes),
+        key=lambda i: fecha_por_factura.get(i["id_factura"], ""),
+    )
+    return normales + pendientes
+
+
+def _tarea_estado_cuenta(session, id_cliente: int, id_usuario: int | None) -> dict:
+    """Estado de cuenta del cliente para la vista dedicada del historial: corre en el
+    hilo del QueryWorker y devuelve el dict de ReporteService.estado_cuenta_cliente."""
+    return ReporteService.estado_cuenta_cliente(session, id_usuario=id_usuario, id_cliente=id_cliente)
+
+
+def _filas_estado_cuenta(session, id_cliente: int, id_usuario: int | None):
+    """(resultado, filas, total_row) del estado de cuenta para exportar: las filas van
+    con montos numericos y la ultima es el saldo pendiente con el formato de fila de
+    totales (fondo azul) de los exportadores."""
+    resultado = ReporteService.estado_cuenta_cliente(session, id_usuario=id_usuario, id_cliente=id_cliente)
+    filas = [
+        [
+            f["fecha"].strftime("%d/%m/%Y"),
+            f["tipo"],
+            f.get("descripcion") or "",
+            f["referencia"] or "",
+            float(f["cargo"]),
+            float(f["abono"]),
+            float(f["saldo"]),
+        ]
+        for f in resultado["filas"]
+    ]
+    # Saldo corrido negativo = el cliente tiene saldo a favor, no deuda pendiente.
+    etiqueta_total = "Saldo a favor" if resultado["saldo_final"] < 0 else "Saldo Pendiente"
+    total_row = ["", "", "", etiqueta_total, "", "", float(resultado["saldo_final"])]
+    return resultado, filas, total_row
+
+
+def _tarea_exportar_historial_excel(
+    session,
+    ruta: str,
+    id_cliente: int,
+    id_usuario: int | None,
+    vista: str,
+    cliente_nombre: str | None,
+    ocultar_pagadas: bool = False,
+) -> str:
     """Corre en un QThread aparte (QueryWorker) -- consultar y volcar el historial
     completo del cliente a un archivo (openpyxl) es lo bastante lento como para
     congelar la ventana si se hace en el hilo de GUI."""
-    filas = _filas_historial_para_exportar(session, id_cliente, vista)
+    if vista == VISTA_ESTADO_CUENTA:
+        resultado, filas, total_row = _filas_estado_cuenta(session, id_cliente, id_usuario)
+        filtros = {"Vista": "Estado de cuenta"}
+        saldo_a_favor = resultado.get("saldo_a_favor") or 0
+        if saldo_a_favor > 0:
+            filtros["Saldo a favor"] = f"${float(saldo_a_favor):,.2f}"
+        exportar_excel(
+            ruta,
+            COLS_ESTADO_CUENTA,
+            filas,
+            titulo=_titulo_excel_historial(cliente_nombre, vista),
+            total_row=total_row,
+            filtros=filtros,
+        )
+        return ruta
+    filas = _filas_historial_para_exportar(session, id_cliente, id_usuario, vista, ocultar_pagadas)
     exportar_excel(ruta, COLS_HISTORIAL, filas, titulo=_titulo_excel_historial(cliente_nombre, vista))
     return ruta
 
 
-def _tarea_exportar_historial_pdf(session, ruta: str, id_cliente: int, vista: str, cliente_nombre: str | None) -> str:
-    filas = _filas_historial_para_exportar(session, id_cliente, vista)
+def _tarea_exportar_historial_pdf(
+    session,
+    ruta: str,
+    id_cliente: int,
+    id_usuario: int | None,
+    vista: str,
+    cliente_nombre: str | None,
+    ocultar_pagadas: bool = False,
+) -> str:
+    if vista == VISTA_ESTADO_CUENTA:
+        resultado, filas, total_row = _filas_estado_cuenta(session, id_cliente, id_usuario)
+        filtros = {"Vista": "Estado de cuenta"}
+        saldo_a_favor = resultado.get("saldo_a_favor") or 0
+        if saldo_a_favor > 0:
+            filtros["Saldo a favor"] = f"${float(saldo_a_favor):,.2f}"
+        exportar_pdf(
+            ruta,
+            "Estado de Cuenta por Cliente",
+            COLS_ESTADO_CUENTA,
+            filas,
+            cliente_nombre=cliente_nombre,
+            filtros=filtros,
+            col_widths=COL_WIDTHS_ESTADO_CUENTA,
+            total_row=total_row,
+        )
+        return ruta
+    filas = _filas_historial_para_exportar(session, id_cliente, id_usuario, vista, ocultar_pagadas)
     exportar_pdf(
         ruta,
         "Historial del Cliente",
@@ -221,9 +440,9 @@ def _tarea_exportar_historial_pdf(session, ruta: str, id_cliente: int, vista: st
 def _tarea_historial_cliente(session, id_cliente: int, id_usuario: int | None) -> dict:
     """Corre en un hilo aparte (ver carga_asincrona.py): historial, saldos y notas de credito del cliente en una sola
     pasada. Sin 'notas_credito'/'ver' simplemente no hay notas (no es un error)."""
-    historial = obtener_historial_cliente(session, id_cliente)
-    saldo_total = obtener_saldo_total_pendiente(session, id_cliente)
-    saldo_positivo = obtener_saldo_total_positivo(session, id_cliente)
+    historial = obtener_historial_cliente(session, id_cliente, id_usuario)
+    saldo_total = obtener_saldo_total_pendiente(session, id_cliente, id_usuario)
+    saldo_positivo = obtener_saldo_total_positivo(session, id_cliente, id_usuario)
     try:
         notas = NotaCreditoService.listar_notas_credito_cliente(session, id_cliente, id_usuario=id_usuario)
     except PermisoDenegadoError:
@@ -243,6 +462,7 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
         cliente: Cliente,
         id_usuario: int | None = None,
         parent=None,
+        vista_inicial: str | None = None,
     ):
         super().__init__(parent)
         self.session_factory = session_factory
@@ -255,10 +475,11 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
         # DevolverNotaCreditoDialog (ver NotaCreditoService).
         self._notas_disponibles: list = []
         self._facturas_pendientes: list[dict] = []
-        # Historial completo cargado + vista activa. Por defecto se ocultan los abonos (los pagos se ven en
-        # "Solo pagos" o "Todos los movimientos"); la tabla y las exportaciones muestran solo la vista activa.
+        # Por defecto "Todos los movimientos": la relacion principal muestra los abonos
+        # arriba (con las facturas pagadas marcadas) y las facturas pendientes abajo; las
+        # pagadas solo se ocultan si se tilda "Ocultar facturas pagadas".
         self._historial: list = []
-        self._vista: str = VISTA_FACTURAS
+        self._vista: str = VISTA_TODOS
         # Guard anti-reentrancia para ver_detalle_factura() -- ver bancos_panel.py para
         # el motivo (hallazgo 3.3, auditoria 2026-09-05).
         self._abriendo_dialogo = False
@@ -269,6 +490,11 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
             self.windowFlags() | Qt.WindowType.WindowCloseButtonHint & ~Qt.WindowType.WindowContextHelpButtonHint
         )
         self._setup_ui()
+        if vista_inicial == VISTA_ESTADO_CUENTA:
+            indice = self.vista_combo.findData(VISTA_ESTADO_CUENTA)
+            if indice >= 0:
+                # Dispara _on_vista_cambiada -> _cargar_estado_cuenta (asincrono).
+                self.vista_combo.setCurrentIndex(indice)
         self.cargar_historial()
 
     def showEvent(self, event: QShowEvent) -> None:
@@ -323,16 +549,29 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
         lbl_vista = QLabel("Ver:")
         lbl_vista.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {COLOR_TEXT_MEDIUM};")
         self.vista_combo = QComboBox()
-        for clave in (VISTA_FACTURAS, VISTA_TODOS, VISTA_PAGOS):
+        for clave in (VISTA_TODOS, VISTA_FACTURAS, VISTA_PAGOS):
             self.vista_combo.addItem(ETIQUETAS_VISTA[clave], clave)
+        self.vista_combo.addItem("Estado de cuenta", VISTA_ESTADO_CUENTA)
+        self.vista_combo.setCurrentIndex(0)  # VISTA_TODOS
         self.vista_combo.setFixedHeight(34)
         self.vista_combo.setMinimumWidth(230)
         self.vista_combo.setToolTip("Qué movimientos mostrar. La exportación (Excel/PDF) sigue la vista elegida.")
         self.vista_combo.currentIndexChanged.connect(self._on_vista_cambiada)
 
+        # Casilla "Ocultar facturas pagadas": destildada (por defecto), las facturas liquidadas
+        # se ven con la marca PAGADA junto a los movimientos; tildada se ocultan y quedan solo
+        # los abonos/notas (arriba) y las facturas pendientes (abajo).
+        self.chk_ocultar_pagadas = QCheckBox("Ocultar facturas pagadas")
+        self.chk_ocultar_pagadas.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {COLOR_TEXT_MEDIUM};")
+        self.chk_ocultar_pagadas.setToolTip(
+            "Oculta las facturas ya pagadas: solo se ven las pendientes y los movimientos."
+        )
+        self.chk_ocultar_pagadas.toggled.connect(self._on_ocultar_pagadas_cambiado)
+
         h.addWidget(icon_lbl)
         h.addLayout(titulos)
         h.addStretch()
+        h.addWidget(self.chk_ocultar_pagadas)
         h.addWidget(lbl_vista)
         h.addWidget(self.vista_combo)
         return w
@@ -381,23 +620,7 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
     def _make_table(self) -> QTableWidget:
         self.tabla = QTableWidget(0, len(COLS_HISTORIAL))
         self.tabla.setHorizontalHeaderLabels(COLS_HISTORIAL)
-        alinear_encabezados(
-            self.tabla,
-            {
-                0: Qt.AlignmentFlag.AlignCenter,
-                1: Qt.AlignmentFlag.AlignCenter,
-                2: Qt.AlignmentFlag.AlignCenter,
-                3: Qt.AlignmentFlag.AlignCenter,
-                4: Qt.AlignmentFlag.AlignCenter,
-                5: Qt.AlignmentFlag.AlignCenter,
-                6: Qt.AlignmentFlag.AlignCenter,
-                7: Qt.AlignmentFlag.AlignLeft,
-                8: Qt.AlignmentFlag.AlignRight,
-                9: Qt.AlignmentFlag.AlignRight,
-                10: Qt.AlignmentFlag.AlignRight,
-                11: Qt.AlignmentFlag.AlignRight,
-            },
-        )
+        alinear_encabezados(self.tabla, _ALINEACION_HISTORIAL)
         self.tabla.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.tabla.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.tabla.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -425,6 +648,17 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
         btn_detalle.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_detalle.setAutoDefault(False)
         btn_detalle.clicked.connect(self.ver_detalle_factura)
+
+        # Pago de un cliente que no debe nada: queda como saldo a favor. Apagado hasta saber su deuda (ver
+        # _actualizar_boton_abono).
+        self.btn_agregar_abono = QPushButton("Agregar abono")
+        self.btn_agregar_abono.setIcon(qta.icon("fa5s.hand-holding-usd", color=COLOR_SUCCESS))
+        self.btn_agregar_abono.setObjectName("BtnSecondary")
+        self.btn_agregar_abono.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_agregar_abono.setAutoDefault(False)
+        self.btn_agregar_abono.setEnabled(False)
+        self.btn_agregar_abono.clicked.connect(self.agregar_abono)
+        self._puede_cobrar = tiene_permiso(self.session_factory, self.id_usuario, "pagos", "crear")
 
         self.btn_exportar_excel = QPushButton("Exportar Excel")
         self.btn_exportar_excel.setIcon(qta.icon("fa5s.file-excel", color=COLOR_SUCCESS))
@@ -485,6 +719,8 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
         btn_cerrar.clicked.connect(self.accept)
 
         h.addWidget(btn_detalle)
+        if self._puede_cobrar:
+            h.addWidget(self.btn_agregar_abono)
         if self._puede("crear"):
             h.addWidget(self.btn_aplicar_nota)
         if self._puede("crear"):
@@ -522,6 +758,8 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
         else:
             self.lbl_saldo_pendiente.setStyleSheet(f"color: {COLOR_SUCCESS}; font-size: 16px; font-weight: bold;")
 
+        self._actualizar_boton_abono(saldo_total)
+
         # Saldo total positivo (notas de crédito disponibles)
         saldo_positivo = datos["saldo_positivo"]
         if saldo_positivo > 0:
@@ -532,14 +770,151 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
 
         self._actualizar_notas_credito(datos["notas"], historial)
 
+    def _actualizar_boton_abono(self, saldo_total) -> None:
+        """Solo sin deuda (contando la BCV). Con facturas pendientes el cobro va por Cuentas por Cobrar: un abono
+        desde aqui no pagaria las BCV y dejaria saldo a favor con la deuda abierta."""
+        sin_deuda = saldo_total <= 0
+        self.btn_agregar_abono.setEnabled(sin_deuda)
+        self.btn_agregar_abono.setToolTip(
+            "Registra un pago de este cliente: queda como saldo a favor."
+            if sin_deuda
+            else "El cliente tiene facturas pendientes: registra el cobro en Cuentas por Cobrar."
+        )
+
+    def agregar_abono(self) -> None:
+        """El mismo dialogo de "Abono a Cliente" de Cuentas por Cobrar: caja o banco, tasa y saldo a favor."""
+        if self._abriendo_dialogo:
+            return
+        # Importado aqui: cuentas_por_cobrar_panel ya importa esta ventana.
+        from app.ui.cuentas_por_cobrar_panel import AbonoGeneralDialog
+
+        self._abriendo_dialogo = True
+        sesion = sesion_para_dialogo(self.session_factory)
+        try:
+            cliente = sesion.get(Cliente, self.id_cliente)
+            try:
+                tasa = TasaService.obtener_tasa_actual(sesion, id_usuario=self.id_usuario)
+            except PermisoDenegadoError:
+                tasa = None  # solo sirve para proponer la tasa y mostrar bolivares
+            paralelo = float(tasa["tasa_paralelo"]) if tasa and tasa["tasa_paralelo"] else None
+            dialogo = AbonoGeneralDialog(sesion, cliente, self.id_usuario, tasa_bcv=paralelo, parent=self)
+            if dialogo.exec() and dialogo.abono_aplicado is not None:
+                self.cargar_historial()
+                if self._vista == VISTA_ESTADO_CUENTA:
+                    self._cargar_estado_cuenta()
+        except PermisoDenegadoError:
+            MessageBox.warning(self, "Sin permiso", "No tienes permiso para registrar cobros.")
+        except Exception:
+            logger.exception("Fallo al agregar un abono desde el historial del cliente")
+            MessageBox.critical(self, "Error", "No se pudo registrar el abono.")
+        finally:
+            self._abriendo_dialogo = False
+            sesion.close()
+
     def _on_vista_cambiada(self) -> None:
         self._vista = self.vista_combo.currentData() or VISTA_FACTURAS
-        self._aplicar_vista()
+        # La casilla solo tiene efecto en "Todos los movimientos"; en las demas vistas queda inactiva.
+        self.chk_ocultar_pagadas.setEnabled(self._vista == VISTA_TODOS)
+        if self._vista == VISTA_ESTADO_CUENTA:
+            self._cargar_estado_cuenta()
+        else:
+            self._aplicar_vista()
+
+    def _on_ocultar_pagadas_cambiado(self, _checked: bool) -> None:
+        # En la vista "Estado de cuenta" la tabla tiene otro formato y no aplica el filtro.
+        if self._vista != VISTA_ESTADO_CUENTA:
+            self._aplicar_vista()
+
+    def _cargar_estado_cuenta(self) -> None:
+        """Vista "Estado de cuenta": consulta ReporteService.estado_cuenta_cliente en un
+        hilo aparte (mismo patron que cargar_historial). Los abonos de un pago general
+        llegan ya agrupados en una sola fila con el monto total."""
+        self.lbl_total_pagado.hide()
+        self.cargar_async(
+            "estado_cuenta",
+            _tarea_estado_cuenta,
+            self._mostrar_estado_cuenta,
+            texto_error="No se pudo cargar el estado de cuenta del cliente.",
+            texto_sin_permiso="No tienes permiso para ver el estado de cuenta por cliente.",
+            id_cliente=self.id_cliente,
+            id_usuario=self.id_usuario,
+        )
+
+    def _configurar_columnas(self, estado_cuenta: bool) -> None:
+        """La tabla cambia entre las 12 columnas del historial y las 7 del estado de
+        cuenta segun la vista activa."""
+        if estado_cuenta:
+            self.tabla.setColumnCount(len(COLS_ESTADO_CUENTA))
+            self.tabla.setHorizontalHeaderLabels(COLS_ESTADO_CUENTA)
+            alinear_encabezados(self.tabla, _ALINEACION_ESTADO_CUENTA)
+        else:
+            self.tabla.setColumnCount(len(COLS_HISTORIAL))
+            self.tabla.setHorizontalHeaderLabels(COLS_HISTORIAL)
+            alinear_encabezados(self.tabla, _ALINEACION_HISTORIAL)
+
+    def _mostrar_estado_cuenta(self, resultado: dict) -> None:
+        self._configurar_columnas(True)
+        filas = resultado["filas"]
+        self.tabla.setRowCount(len(filas))
+        izq = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        der = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        for fila, f in enumerate(filas):
+            fecha = f["fecha"].strftime("%d/%m/%Y") if hasattr(f["fecha"], "strftime") else str(f["fecha"])
+            for col, texto, align in (
+                (0, fecha, izq),
+                (1, f["tipo"], izq),
+                (2, f.get("descripcion") or "", izq),
+                (3, f["referencia"] or "N/A", izq),
+            ):
+                item = QTableWidgetItem(str(texto))
+                item.setTextAlignment(align)
+                if col == 0 and f["tipo"] in _TIPO_POR_TIPO_ESTADO:
+                    # Doble clic -> ver_detalle_factura resuelve la factura desde estos datos.
+                    # Solo las filas de factura lo llevan: pagos, notas de credito y
+                    # conciliaciones no abren nada al hacer doble clic.
+                    item.setData(
+                        Qt.ItemDataRole.UserRole,
+                        {"tipo": "factura", "id_factura": f.get("id_factura")},
+                    )
+                self.tabla.setItem(fila, col, item)
+            for col, valor, align in (
+                (4, f["cargo"], der),
+                (5, f["abono"], der),
+                (6, f["saldo"], der),
+            ):
+                # Abono y saldo pueden ser negativos (abonos negativos / saldo a favor).
+                # Cargo y abono en cero quedan en blanco; un saldo en cero se muestra.
+                item = QTableWidgetItem(formatear_usd(valor) if valor or col == 6 else "")
+                item.setTextAlignment(align)
+                if col == 6:
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                    item.setData(
+                        Qt.ItemDataRole.ForegroundRole,
+                        QColor(COLOR_DANGER if valor > 0 else COLOR_SUCCESS),
+                    )
+                self.tabla.setItem(fila, col, item)
 
     def _aplicar_vista(self) -> None:
         """Pinta en la tabla solo las filas de la vista activa. El historial completo (`self._historial`) no se
         toca: los saldos, las notas de credito y el boton de aplicar se calculan siempre con todo."""
-        self._poblar_tabla(filtrar_historial(self._historial, self._vista))
+        if self._vista == VISTA_ESTADO_CUENTA:
+            # La tabla del estado de cuenta la pinta _mostrar_estado_cuenta; el
+            # historial que acaba de llegar no debe pisarla (filtrar_historial no
+            # conoce esta vista).
+            return
+        self._configurar_columnas(False)
+        historial = filtrar_historial(self._historial, self._vista)
+        if self._vista == VISTA_PAGOS:
+            historial = agrupar_pagos_solidos(historial)
+        self._poblar_tabla(
+            _ordenar_historial(
+                historial,
+                _ocultar_facturas_pagadas(self._vista, self.chk_ocultar_pagadas.isChecked()),
+                por_fecha=self._vista == VISTA_TODOS,
+            )
+        )
         if self._vista == VISTA_PAGOS:
             self.lbl_total_pagado.setText(f"TOTAL PAGADO : $ {float(total_pagado(self._historial)):,.2f}")
             self.lbl_total_pagado.show()
@@ -557,23 +932,30 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
             {
                 "id_factura": item["id_factura"],
                 "numero_factura": item["numero_factura"],
-                "saldo_pendiente": (item["saldo_corrido"] if item["saldo_corrido"] > 0 else Decimal("0.00")),
+                "saldo_pendiente": item["saldo_factura"],
+                "es_bcv": item.get("es_bcv", False),
             }
             for item in historial
             if (
                 item["tipo_transaccion"] == "factura"
-                and item["saldo_corrido"] > 0
+                and item["saldo_factura"] > 0
                 and item["estado_factura"] != "ANULADA"
             )
         ]
 
         hay_notas = bool(self._notas_disponibles)
         self.btn_devolver_nota.setEnabled(hay_notas)
-        self.btn_aplicar_nota.setEnabled(hay_notas and bool(self._facturas_pendientes))
+        # Cada nota solo paga facturas de su cartera (BCV o normal): hace falta al menos una pareja posible.
+        carteras_con_deuda = {f["es_bcv"] for f in self._facturas_pendientes}
+        self.btn_aplicar_nota.setEnabled(any(n.es_bcv in carteras_con_deuda for n in self._notas_disponibles))
 
         if hay_notas:
             total_disponible = sum(float(n.saldo_disponible) for n in self._notas_disponibles)
-            self.lbl_notas_credito.setText(f"Notas de crédito disponibles: ${total_disponible:,.2f}")
+            total_bcv = sum(float(n.saldo_disponible) for n in self._notas_disponibles if n.es_bcv)
+            texto = f"Notas de crédito disponibles: ${total_disponible:,.2f}"
+            if total_bcv:
+                texto += f" (normal ${total_disponible - total_bcv:,.2f} · BCV ${total_bcv:,.2f})"
+            self.lbl_notas_credito.setText(texto)
             self.lbl_notas_credito.show()
         else:
             self.lbl_notas_credito.hide()
@@ -624,7 +1006,7 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
             tipo = item["tipo_transaccion"]
             if tipo == "factura":
                 color = QColor(COLOR_DANGER)
-            elif tipo == "pago":
+            elif tipo in ("pago", "aplicacion_nota_credito"):
                 color = QColor(COLOR_SUCCESS)
             elif tipo == "nota_credito":
                 color = QColor(COLOR_PRIMARY)
@@ -659,8 +1041,16 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
                 estado = item["estado_factura"] or ""
             else:
                 estado = ""
+            pagada = _es_factura_pagada(item)
+            if pagada:
+                estado = f"✓ {ESTADO_PAGADA}"
             item_estado = QTableWidgetItem(estado)
             item_estado.setTextAlignment(Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter)
+            if pagada:
+                item_estado.setData(Qt.ItemDataRole.ForegroundRole, QColor(COLOR_SUCCESS))
+                font_estado = item_estado.font()
+                font_estado.setBold(True)
+                item_estado.setFont(font_estado)
             self.tabla.setItem(fila, 3, item_estado)
 
             # Condición Pago (solo para facturas)
@@ -703,6 +1093,7 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
             # Observaciones
             item_observaciones = QTableWidgetItem(item["observaciones"] or "")
             item_observaciones.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            item_observaciones.setToolTip(item["observaciones"] or "")  # la columna suele cortar el texto
             self.tabla.setItem(fila, 7, item_observaciones)
 
             # Monto: positivo para facturas; los abonos van en negativo (restan del saldo) salvo en la vista
@@ -739,7 +1130,7 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
             self.tabla.setItem(fila, 10, item_saldo_factura)
 
             # Saldo Corrido (no aplica a un abono suelto)
-            saldo_corrido = "—" if tipo == "pago" else f"${float(item['saldo_corrido']):,.2f}"
+            saldo_corrido = "—" if tipo in _TIPOS_SIN_SALDO_CORRIDO else f"${float(item['saldo_corrido']):,.2f}"
             item_corrido = QTableWidgetItem(saldo_corrido)
             item_corrido.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             if item["saldo_corrido"] > 0:
@@ -750,6 +1141,14 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
             font_corrido.setBold(True)
             item_corrido.setFont(font_corrido)
             self.tabla.setItem(fila, 11, item_corrido)
+
+            if pagada:
+                # Factura liquidada: el resto de la fila se atenua (el estado, Pagado y Saldo ya van en verde)
+                # para que las pendientes sigan destacando.
+                for columna in (0, 1, 2, 4, 5, 6, 7, 8):
+                    celda = self.tabla.item(fila, columna)
+                    if celda is not None:
+                        celda.setData(Qt.ItemDataRole.ForegroundRole, QColor(COLOR_TEXT_MUTED))
 
     def exportar_excel(self) -> None:
         session = self.session_factory()
@@ -770,8 +1169,10 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
                 _tarea_exportar_historial_excel,
                 ruta=ruta,
                 id_cliente=self.id_cliente,
+                id_usuario=self.id_usuario,
                 vista=self._vista,
                 cliente_nombre=self.cliente.nombre_razon_social,
+                ocultar_pagadas=self.chk_ocultar_pagadas.isChecked(),
             )
             self._worker_export_excel.resultado.connect(self._on_exportar_excel_ok)
             self._worker_export_excel.error.connect(self._on_exportar_excel_error)
@@ -795,8 +1196,10 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
                 _tarea_exportar_historial_pdf,
                 ruta=ruta,
                 id_cliente=self.id_cliente,
+                id_usuario=self.id_usuario,
                 vista=self._vista,
                 cliente_nombre=self.cliente.nombre_razon_social,
+                ocultar_pagadas=self.chk_ocultar_pagadas.isChecked(),
             )
             self._worker_export_pdf.resultado.connect(self._on_exportar_pdf_ok)
             self._worker_export_pdf.error.connect(self._on_exportar_pdf_error)
@@ -836,7 +1239,7 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
         if not datos:
             logger.warning("Fila seleccionada sin datos de factura (fila %d)", filas[0].row())
             return None
-        if datos["tipo"] in ("factura", "pago") and datos["id_factura"]:
+        if datos["tipo"] in ("factura", "pago", "aplicacion_nota_credito") and datos["id_factura"]:
             return datos["id_factura"]
         MessageBox.information(self, "Selección inválida", "Selecciona una factura o un pago, no una nota de crédito.")
         return None
@@ -876,6 +1279,6 @@ class HistorialClienteWindow(CargaAsincronaMixin, MixinPermisos, QDialog):
             logger.exception("Fallo al abrir el detalle de la factura")
             MessageBox.critical(self, "Error", "No se pudo cargar el detalle de la factura.")
         finally:
+            self._abriendo_dialogo = False
             if session is not None:
                 session.close()
-            self._abriendo_dialogo = False

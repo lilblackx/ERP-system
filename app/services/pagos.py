@@ -6,14 +6,18 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, contains_eager, joinedload
 
 from app.db.models import (
+    BancoMovimiento,
     Caja,
+    CajaMovimiento,
     Cliente,
     Compra,
     CuentaBancaria,
     CuentaPorCobrar,
+    CuentaPorCobrarBCV,
     CuentaPorPagar,
     FacturaVenta,
     PagoCobro,
+    PagoCobroBCV,
     PagoProveedor,
     Proveedor,
 )
@@ -27,7 +31,7 @@ from app.services.db_utils import (
     traducir_error_trigger,
 )
 from app.services.moneda_cuentas import tasa_del_abono
-from app.services.notas_credito import NotaCreditoService
+from app.services.notas_credito import NotaCreditoService, descripcion_abono_saldo_favor
 from app.services.paginacion import paginar, paginar_lista
 from app.services.permisos import require_permiso
 from app.services.tesoreria import BancoService, CajaService
@@ -40,6 +44,19 @@ logger = logging.getLogger(__name__)
 # hacen con RAISERROR: dejarlo pasar hasta ahi obligaria al caller a interpretar un
 # pyodbc.ProgrammingError crudo. Se valida antes en Python para dar el mismo estilo de
 # error (ValueError) que el resto de los servicios.
+
+
+def _fila_cliente_cxc(cliente: Cliente) -> dict:
+    return {
+        "id_cliente": cliente.id_cliente,
+        "cliente": cliente,
+        "saldo_total": Decimal("0.00"),
+        "saldo_favor": Decimal("0.00"),
+        "saldo_vencido": Decimal("0.00"),
+        "cuentas": [],
+        "fecha_vencimiento_mas_antigua": None,
+        "fecha_emision_mas_antigua_pendiente": None,
+    }
 
 
 class PagoService:
@@ -57,6 +74,7 @@ class PagoService:
         id_caja: int | None = None,
         id_tasa: int | None = None,
         referencia: str | None = None,
+        descripcion: str | None = None,
         fecha_pago: date | datetime | None = None,
         id_usuario: int | None = None,
     ) -> PagoCobro:
@@ -134,6 +152,7 @@ class PagoService:
             monto_bolivares=(to_decimal(monto_bolivares) if monto_bolivares is not None else None),
             tasa_cambio=to_decimal(tasa_cambio) if tasa_cambio is not None else None,
             referencia=referencia,
+            descripcion=descripcion,
             fecha_pago=fecha_pago,
             creado_por=id_usuario,
         )
@@ -163,6 +182,7 @@ class PagoService:
         id_caja: int | None = None,
         id_tasa: int | None = None,
         referencia: str | None = None,
+        descripcion: str | None = None,
         fecha_pago: date | datetime | None = None,
         id_usuario: int | None = None,
     ) -> PagoCobro:
@@ -180,6 +200,7 @@ class PagoService:
             id_caja=id_caja,
             id_tasa=id_tasa,
             referencia=referencia,
+            descripcion=descripcion,
             fecha_pago=fecha_pago,
             id_usuario=id_usuario,
         )
@@ -468,6 +489,62 @@ class PagoService:
         return resultado
 
     @staticmethod
+    def buscar_pagos_por_referencia(session: Session, referencia: str | None) -> list[dict]:
+        """Pagos de clientes (cartera normal y BCV) que ya registraron esta referencia
+        bancaria. La comparacion es sobre el texto tal cual (el COLLATION de la base
+        decide mayusculas/minusculas) y NO filtra por banco: una referencia repetida en
+        otro banco igual puede ser un cobro duplicado o un error de digitacion. Cada
+        fila trae lo que el aviso necesita: monto recibido, cliente, fecha y banco."""
+        ref = (referencia or "").strip()
+        if not ref:
+            return []
+
+        def _fila(pago, cliente):
+            cuenta_bancaria = pago.cuenta_bancaria
+            banco = cuenta_bancaria.banco if cuenta_bancaria is not None else None
+            if banco is not None and banco.nombre_banco:
+                destino = banco.nombre_banco
+            elif cuenta_bancaria is not None and cuenta_bancaria.numero_cuenta:
+                destino = cuenta_bancaria.numero_cuenta
+            else:
+                destino = "Efectivo"
+            return {
+                "monto": pago.monto,
+                "moneda": pago.moneda,
+                "monto_moneda_origen": pago.monto_moneda_origen,
+                "monto_bolivares": pago.monto_bolivares,
+                "fecha": pago.fecha_pago,
+                "cliente": cliente.nombre_razon_social if cliente else "",
+                "banco": destino,
+                "metodo": pago.metodo_pago,
+                "cartera": "BCV" if isinstance(pago, PagoCobroBCV) else "Normal",
+            }
+
+        filas = []
+        for pago, cliente in (
+            session.query(PagoCobro, Cliente)
+            .join(CuentaPorCobrar, CuentaPorCobrar.id_cuenta_por_cobrar == PagoCobro.id_cuenta_por_cobrar)
+            .join(FacturaVenta, FacturaVenta.id_factura == CuentaPorCobrar.id_factura)
+            .join(Cliente, Cliente.id_cliente == FacturaVenta.id_cliente_factura)
+            .filter(PagoCobro.referencia == ref)
+            .all()
+        ):
+            filas.append(_fila(pago, cliente))
+        for pago, cliente in (
+            session.query(PagoCobroBCV, Cliente)
+            .join(
+                CuentaPorCobrarBCV,
+                CuentaPorCobrarBCV.id_cuenta_por_cobrar == PagoCobroBCV.id_cuenta_por_cobrar,
+            )
+            .join(FacturaVenta, FacturaVenta.id_factura == CuentaPorCobrarBCV.id_factura)
+            .join(Cliente, Cliente.id_cliente == FacturaVenta.id_cliente_factura)
+            .filter(PagoCobroBCV.referencia == ref)
+            .all()
+        ):
+            filas.append(_fila(pago, cliente))
+        return filas
+
+    @staticmethod
     def aplicar_abono_general_cliente(
         session: Session,
         id_cliente: int,
@@ -478,6 +555,7 @@ class PagoService:
         id_caja: int | None = None,
         id_tasa: int | None = None,
         referencia: str | None = None,
+        descripcion: str | None = None,
         id_usuario: int | None = None,
         moneda_pago: str | None = None,
     ) -> dict:
@@ -498,6 +576,7 @@ class PagoService:
             id_caja: ID de caja (opcional)
             id_tasa: ID del registro de tasa (opcional)
             referencia: Referencia del pago (opcional)
+            descripcion: Descripcion libre del abono, queda en cada pago creado (opcional)
             id_usuario: ID del usuario que realiza la operación
             moneda_pago: 'COP' si se paga en pesos (la cuenta destino debe ser en pesos); en otro caso la
                 moneda de la cuenta se deduce del metodo (ver moneda_cuentas.py)
@@ -564,9 +643,12 @@ class PagoService:
             logger.error(f"Error al obtener cuentas pendientes: {e}")
             raise ValueError(f"Error al obtener cuentas pendientes: {str(e)}") from e
 
-        # Validar que el cliente tenga facturas pendientes (antes de cualquier otra operación)
-        if not cuentas_pendientes:
-            raise ValueError("el cliente no tiene facturas pendientes")
+        # Sin facturas pendientes el abono igual se acepta: no hay nada que amortizar,
+        # asi que el 100% queda como saldo a favor (nota de credito) mas abajo -- mismo
+        # camino que el sobreabono. La caja/banco si recibe el dinero completo.
+        sin_deuda = not cuentas_pendientes
+        if sin_deuda:
+            logger.info(f"Abono general a cliente {id_cliente} sin facturas pendientes: todo queda como saldo a favor")
 
         # Calcular total de deuda
         try:
@@ -584,6 +666,7 @@ class PagoService:
         # Iniciar transacción
         try:
             facturas_actualizadas = []
+            pagos_creados = []
             monto_restante = monto_a_aplicar
             # Misma fecha para todos los pagos del abono: es lo que permite al estado de
             # cuenta reconocer que las filas son UN solo abono y no varios pagos sueltos.
@@ -629,11 +712,13 @@ class PagoService:
                     monto_bolivares=monto_aplicado_bs,
                     tasa_cambio=tasa_cambio.quantize(Decimal("0.01")) if tasa_cambio else None,
                     referencia=referencia,
+                    descripcion=descripcion,
                     fecha_pago=fecha_pago_abono,
                     creado_por=id_usuario,
                 )
                 session.add(pago)
                 session.flush()  # Flush para obtener el ID del pago
+                pagos_creados.append(pago)
 
                 # Actualizar saldo de la cuenta por cobrar
                 cuenta.saldo_pendiente -= monto_aplicar
@@ -672,6 +757,14 @@ class PagoService:
                 # Actualizar monto restante
                 monto_restante -= monto_aplicar
 
+            # La caja y el banco registran UN solo ingreso por el abono: el trigger crea
+            # un movimiento por cada pagos_cobros (uno por cuenta amortizada) y aqui se
+            # fusionan -- el dinero entro una sola vez, no por factura.
+            if id_caja is not None:
+                PagoService._consolidar_movimientos_caja_abono(session, pagos_creados)
+            if id_cuenta_bancaria is not None:
+                PagoService._consolidar_movimientos_banco_abono(session, pagos_creados)
+
             # Sobreabono: el excedente queda como nota de credito (saldo a favor del cliente)
             # Y entra a la caja/cuenta, porque el dinero si se recibio completo. Antes solo se
             # creaba la nota: la caja/banco quedaba corta por el excedente, y si despues se
@@ -684,16 +777,31 @@ class PagoService:
                 cliente = session.get(Cliente, id_cliente)
                 if cliente is None:
                     raise ValueError("Cliente no encontrado")
+                cuenta_destino = cuenta_bancaria if id_cuenta_bancaria is not None else None
                 nota_credito = NotaCreditoService._crear_nota_credito_cliente(
                     session,
                     id_cliente=id_cliente,
                     id_factura_origen=None,
                     monto=saldo_restante,
-                    motivo=f"Sobreabono por pago en exceso - {metodo_pago}",
+                    # El motivo es la descripcion del saldo a favor: como entro el
+                    # dinero (Bs./tasa/banco, Zelle, USDT), no un texto generico.
+                    motivo=descripcion_abono_saldo_favor(
+                        metodo_pago,
+                        cuenta_destino,
+                        (saldo_restante * tasa_cambio).quantize(Decimal("0.01")) if tasa_cambio else None,
+                        tasa_cambio,
+                    ),
                     id_usuario=id_usuario,
+                    # Vinculo con el abono: el estado de cuenta suma este monto a la
+                    # fila del pago para mostrar lo exacto que el cliente entrego.
+                    fecha_pago_origen=fecha_pago_abono,
+                    es_bcv=False,
                 )
                 nota_credito_id = nota_credito.id_nota_credito
-                descripcion_sobreabono = f"Sobreabono (saldo a favor) de {cliente.nombre_razon_social}"[:255]
+                descripcion_sobreabono = f"Sobreabono (saldo a favor) de {cliente.nombre_razon_social}"
+                if descripcion:
+                    descripcion_sobreabono += f" - {descripcion}"
+                descripcion_sobreabono = descripcion_sobreabono[:255]
                 if id_cuenta_bancaria is not None:
                     BancoService._registrar_ingreso_excedente(
                         session,
@@ -831,16 +939,10 @@ class PagoService:
         elif estado:
             query = query.filter(CuentaPorCobrar.estado == estado)
         elif not id_cliente:
-            # Sin filtro de estado, las cuentas ya pagadas y sin saldo a favor no aportan nada al listado: no suman
-            # al saldo, no cambian el estado del cliente (solo cuenta "pagada" si no tiene otra cosa) y un cliente
-            # que solo las tiene se descarta mas abajo. Son la mayor parte del historial, asi que dejarlas fuera de
-            # la consulta evita traer decenas de miles de filas en cada carga.
-            query = query.filter(
-                or_(
-                    CuentaPorCobrar.estado != "pagada",
-                    CuentaPorCobrar.saldo_favor > 0,
-                )
-            )
+            # Sin filtro de estado, las cuentas ya pagadas no aportan nada al listado: no suman al saldo ni cambian el
+            # estado del cliente, y quien solo tiene saldo a favor entra mas abajo por sus notas. Son la mayor parte
+            # del historial, asi que dejarlas fuera evita traer decenas de miles de filas en cada carga.
+            query = query.filter(CuentaPorCobrar.estado != "pagada")
 
         # Una sola consulta con la factura y el cliente (ya estan unidos arriba): sin esto cada cuenta pedia su
         # factura y su cliente por separado (2 consultas por cuenta).
@@ -857,18 +959,7 @@ class PagoService:
                 id_cliente_key = cliente.id_cliente
 
                 if id_cliente_key not in clientes_deuda:
-                    saldo_favor = cuenta.saldo_favor or Decimal("0.00")
-
-                    clientes_deuda[id_cliente_key] = {
-                        "id_cliente": id_cliente_key,
-                        "cliente": cliente,
-                        "saldo_total": Decimal("0.00"),
-                        "saldo_favor": saldo_favor,
-                        "saldo_vencido": Decimal("0.00"),
-                        "cuentas": [],
-                        "fecha_vencimiento_mas_antigua": None,
-                        "fecha_emision_mas_antigua_pendiente": None,
-                    }
+                    clientes_deuda[id_cliente_key] = _fila_cliente_cxc(cliente)
 
                 clientes_deuda[id_cliente_key]["saldo_total"] += cuenta.saldo_pendiente
                 clientes_deuda[id_cliente_key]["cuentas"].append(cuenta)
@@ -880,11 +971,6 @@ class PagoService:
                     and cuenta.estado in ("pendiente", "parcial")
                 ):
                     clientes_deuda[id_cliente_key]["saldo_vencido"] += cuenta.saldo_pendiente
-
-                # Actualizar saldo_favor con el valor más alto encontrado (por si hay inconsistencias)
-                cuenta_saldo_favor = cuenta.saldo_favor or Decimal("0.00")
-                if cuenta_saldo_favor > clientes_deuda[id_cliente_key]["saldo_favor"]:
-                    clientes_deuda[id_cliente_key]["saldo_favor"] = cuenta_saldo_favor
 
                 # Calcular fecha de vencimiento más antigua
                 if cuenta.fecha_vencimiento:
@@ -907,6 +993,23 @@ class PagoService:
                             fecha_emision,
                         )
 
+        saldos_a_favor = NotaCreditoService.saldos_a_favor_por_cliente(
+            session, [id_cliente] if id_cliente else None, es_bcv=False
+        )
+        # Sin filtro de estado entran tambien los que no tienen ninguna cuenta a credito abierta y si dinero a favor
+        # (un anticipo, una factura anulada, ventas de contado o BCV): antes no aparecian.
+        sin_cuenta = [] if estado else [c for c in saldos_a_favor if c not in clientes_deuda]
+        for inicio in range(0, len(sin_cuenta), 1000):
+            consulta = session.query(Cliente).filter(Cliente.id_cliente.in_(sin_cuenta[inicio : inicio + 1000]))
+            if id_vendedor:
+                consulta = consulta.filter(Cliente.vendedor_cliente == id_vendedor)
+            if texto:
+                consulta = consulta.filter(contiene(session, Cliente.nombre_razon_social, patron_contiene(texto)))
+            for cliente in consulta.all():
+                clientes_deuda[cliente.id_cliente] = _fila_cliente_cxc(cliente)
+        for clave, datos in clientes_deuda.items():
+            datos["saldo_favor"] = saldos_a_favor.get(clave, Decimal("0.00"))
+
         # Solo clientes con deuda o con saldo a favor, y (opcional) cuyo nombre contenga el texto buscado. Se filtra
         # ANTES de paginar para que `total`, `total_paginas` y las filas de cada pagina coincidan.
         clientes_deuda = {
@@ -923,6 +1026,16 @@ class PagoService:
         )
 
         resultado = paginar_lista(clientes_lista, pagina, por_pagina)
+        # Suma del saldo de TODOS los clientes filtrados (todas las paginas), para el
+        # rotulo superior del panel -- `items` solo trae la pagina pedida.
+        resultado["saldo_total_general"] = sum((datos["saldo_total"] for datos in clientes_lista), Decimal("0"))
+        # Igual para el saldo a favor: cada cliente ya trae el suyo (notas vigentes).
+        resultado["saldo_favor_general"] = sum(
+            (datos["saldo_favor"] or Decimal("0.00") for datos in clientes_lista), Decimal("0")
+        )
+        resultado["clientes_con_saldo_favor"] = sum(
+            1 for datos in clientes_lista if (datos["saldo_favor"] or Decimal("0.00")) > 0
+        )
         clientes_paginados = resultado["items"]
 
         # Calcular días transcurridos para cada cliente
@@ -935,3 +1048,48 @@ class PagoService:
                 cliente_data["dias_transcurridos"] = 0
 
         return resultado
+
+    @staticmethod
+    def _consolidar_movimientos_caja_abono(session: Session, pagos: list[PagoCobro]) -> None:
+        """Un abono general genera un pagos_cobros por cada cuenta amortizada y el trigger
+        trg_pagos_cobros_io crea un caja_movimientos por cada uno. La caja debe mostrar UN
+        solo ingreso por el dinero recibido: se conserva el primer movimiento con la suma
+        de todos y se eliminan los demas (mismo cliente, fecha, referencia y descripcion,
+        asi que el texto queda identico)."""
+        if len(pagos) < 2:
+            return
+        movimientos = (
+            session.query(CajaMovimiento)
+            .filter(CajaMovimiento.id_pago_cobro.in_([p.id_pago_cobro for p in pagos]))
+            .order_by(CajaMovimiento.id_movimiento)
+            .all()
+        )
+        if len(movimientos) < 2:
+            return
+        primero = movimientos[0]
+        primero.monto_movimiento = sum((m.monto_movimiento or Decimal("0")) for m in movimientos)
+        for movimiento in movimientos[1:]:
+            session.delete(movimiento)
+        session.flush()
+
+    @staticmethod
+    def _consolidar_movimientos_banco_abono(session: Session, pagos: list[PagoCobro]) -> None:
+        """Igual que _consolidar_movimientos_caja_abono pero para banco_movimientos:
+        un solo 'abono' por el monto total del abono, no uno por cuenta amortizada."""
+        if len(pagos) < 2:
+            return
+        movimientos = (
+            session.query(BancoMovimiento)
+            .filter(BancoMovimiento.id_pago_cobro.in_([p.id_pago_cobro for p in pagos]))
+            .order_by(BancoMovimiento.id_movimiento)
+            .all()
+        )
+        if len(movimientos) < 2:
+            return
+        primero = movimientos[0]
+        primero.monto_movimiento = sum((m.monto_movimiento or Decimal("0")) for m in movimientos)
+        if any(m.monto_bolivares is not None for m in movimientos):
+            primero.monto_bolivares = sum((m.monto_bolivares or Decimal("0")) for m in movimientos)
+        for movimiento in movimientos[1:]:
+            session.delete(movimiento)
+        session.flush()

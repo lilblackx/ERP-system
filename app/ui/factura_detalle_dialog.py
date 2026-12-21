@@ -180,6 +180,10 @@ class FacturaDetalleDialog(MixinPermisos, QDialog):
         root.setSpacing(12)
 
         root.addWidget(self._make_header())
+        if self.factura.estado_factura == "ANULADA":
+            aviso = QLabel("Factura anulada — el detalle se muestra solo con fines informativos.")
+            aviso.setStyleSheet(f"color: {COLOR_DANGER}; font-size: 12px; font-weight: bold;")
+            root.addWidget(aviso)
         root.addWidget(self._make_ficha())
         card_pagos_vuelto = self._make_card_pagos_vuelto()
         if card_pagos_vuelto is not None:
@@ -490,6 +494,9 @@ class FacturaDetalleDialog(MixinPermisos, QDialog):
 
         for fila, detalle in enumerate(self.detalles):
             nombre = detalle.producto.nombre_producto if detalle.producto else "Producto eliminado"
+            # Item facturado por unidad (no por bulto): misma marca "(und)" que en el PDF.
+            if detalle.tipo_venta == "unidad":
+                nombre += " (und)"
             cantidad = float(detalle.cantidad_producto)
             precio = float(detalle.precio_unitario)
             subtotal = cantidad * precio

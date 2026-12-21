@@ -7,10 +7,10 @@ from sqlalchemy.exc import IntegrityError
 from app.db.models import BancoMovimiento, CajaMovimiento, CuentaPorCobrar
 from app.services.otros_movimientos import OtrosMovimientosService
 from app.services.permisos import PermisoDenegadoError
-from app.services.tesoreria import CajaService
 from app.services.ventas import VentaService
 from tests.factories import (
     crear_caja,
+    crear_caja_abierta,
     crear_cliente,
     crear_cuenta_bancaria,
     crear_precio_producto,
@@ -21,9 +21,7 @@ from tests.factories import (
 
 
 def _caja_con_saldo(session, admin, saldo=Decimal("100000.00")):
-    caja = crear_caja(session)
-    CajaService.abrir_caja(session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=saldo)
-    return caja
+    return crear_caja_abierta(session, saldo_apertura=saldo, id_usuario=admin.id_usuario)
 
 
 def _crear_cxc_otro(session, monto=Decimal("100.00"), **overrides):
@@ -172,8 +170,7 @@ def test_crear_cuenta_cobrar_otro_cliente_inexistente(db_session):
 
 def test_registrar_abono_sin_usuario_autorizado_falla(db_session):
     cuenta, _cliente, admin = _crear_cxc_otro(db_session)
-    caja = crear_caja(db_session)
-    CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+    caja = crear_caja_abierta(db_session, id_usuario=admin.id_usuario)
 
     with pytest.raises(PermisoDenegadoError):
         OtrosMovimientosService.registrar_abono_otro(
@@ -194,8 +191,7 @@ def test_registrar_abono_sin_origen(db_session):
 
 def test_registrar_abono_dos_origenes(db_session):
     cuenta, _cliente, admin = _crear_cxc_otro(db_session)
-    caja = crear_caja(db_session)
-    CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+    caja = crear_caja_abierta(db_session, id_usuario=admin.id_usuario)
     banco = crear_cuenta_bancaria(db_session)
 
     with pytest.raises(ValueError, match="exactamente un origen"):
@@ -211,8 +207,7 @@ def test_registrar_abono_dos_origenes(db_session):
 
 def test_registrar_abono_monto_invalido(db_session):
     cuenta, _cliente, admin = _crear_cxc_otro(db_session)
-    caja = crear_caja(db_session)
-    CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+    caja = crear_caja_abierta(db_session, id_usuario=admin.id_usuario)
 
     with pytest.raises(ValueError, match="mayor a cero"):
         OtrosMovimientosService.registrar_abono_otro(
@@ -226,8 +221,7 @@ def test_registrar_abono_monto_invalido(db_session):
 
 def test_registrar_abono_cuenta_inexistente(db_session):
     admin = crear_usuario_admin(db_session)
-    caja = crear_caja(db_session)
-    CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+    caja = crear_caja_abierta(db_session, id_usuario=admin.id_usuario)
 
     with pytest.raises(ValueError, match="no encontrada"):
         OtrosMovimientosService.registrar_abono_otro(
@@ -241,8 +235,7 @@ def test_registrar_abono_cuenta_inexistente(db_session):
 
 def test_registrar_abono_cuenta_ya_pagada(db_session):
     cuenta, _cliente, admin = _crear_cxc_otro(db_session, monto=Decimal("50.00"))
-    caja = crear_caja(db_session)
-    CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+    caja = crear_caja_abierta(db_session, id_usuario=admin.id_usuario)
     OtrosMovimientosService.registrar_abono_otro(
         db_session,
         cuenta.id_cuenta,
@@ -263,8 +256,7 @@ def test_registrar_abono_cuenta_ya_pagada(db_session):
 
 def test_registrar_abono_excede_saldo(db_session):
     cuenta, _cliente, admin = _crear_cxc_otro(db_session, monto=Decimal("50.00"))
-    caja = crear_caja(db_session)
-    CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+    caja = crear_caja_abierta(db_session, id_usuario=admin.id_usuario)
 
     with pytest.raises(ValueError, match="excede el saldo pendiente"):
         OtrosMovimientosService.registrar_abono_otro(
@@ -328,8 +320,7 @@ def test_registrar_abono_caja_sin_turno_abierto(db_session):
 
 def test_registrar_abono_parcial_por_caja(db_session):
     cuenta, _cliente, admin = _crear_cxc_otro(db_session, monto=Decimal("100.00"))
-    caja = crear_caja(db_session)
-    CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+    caja = crear_caja_abierta(db_session, id_usuario=admin.id_usuario)
 
     actualizada = OtrosMovimientosService.registrar_abono_otro(
         db_session,
@@ -383,8 +374,7 @@ def test_listar_cuentas_cobrar_otro_filtra_por_estado(db_session):
     cliente = crear_cliente(db_session)
     _crear_cxc_otro(db_session, monto=Decimal("50.00"), cliente=cliente)
     otra, _cliente2, admin = _crear_cxc_otro(db_session, monto=Decimal("30.00"), cliente=cliente)
-    caja = crear_caja(db_session)
-    CajaService.abrir_caja(db_session, caja.id_caja, id_usuario=admin.id_usuario, saldo_apertura=0)
+    caja = crear_caja_abierta(db_session, id_usuario=admin.id_usuario)
     OtrosMovimientosService.registrar_abono_otro(
         db_session,
         otra.id_cuenta,

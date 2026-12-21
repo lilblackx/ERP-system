@@ -360,7 +360,7 @@ def test_historial_muestra_el_pago_bcv_y_el_saldo_real_de_la_factura(db_session)
     )
     db_session.refresh(cuenta)
 
-    historial = obtener_historial_cliente(db_session, cliente.id_cliente)
+    historial = obtener_historial_cliente(db_session, cliente.id_cliente, admin.id_usuario)
 
     facturas = [h for h in historial if h["tipo_transaccion"] == "factura"]
     pagos = [h for h in historial if h["tipo_transaccion"] == "pago"]
@@ -638,3 +638,56 @@ def test_listado_bcv_agrupado_combina_vendedor_busqueda_y_totales(db_session):
     assert [i.id_cliente for i in acierta["items"]] == [cliente_a.id_cliente]
     assert acierta["items"][0].saldo_pendiente > 0
     assert no_acierta["items"] == []
+
+
+def test_listar_agrupadas_bcv_el_saldo_total_suma_todas_las_paginas_y_respeta_el_filtro(db_session):
+    """El rotulo del panel muestra la deuda de TODOS los clientes filtrados, no solo la de la pagina visible."""
+    admin = crear_usuario_admin(db_session)
+    for nombre, precio in (("Andes", "100.00"), ("Barinas", "200.00"), ("Coro", "300.00")):
+        cliente = crear_cliente(db_session, limite_credito=Decimal("100000.00"), nombre_razon_social=nombre)
+        _emitir_credito_bcv(db_session, admin, cliente=cliente, precio=precio)
+
+    def listar(**filtros):
+        return PagoBCVService.listar_cuentas_por_cobrar_bcv_agrupadas(
+            db_session, id_usuario=admin.id_usuario, **filtros
+        )
+
+    todos = listar()
+    primera = listar(pagina=1, por_pagina=2)
+    segunda = listar(pagina=2, por_pagina=2)
+    filtrado = listar(busqueda="Coro", por_pagina=2)
+
+    total = sum(i.saldo_pendiente for i in todos["items"])
+    assert total > 0
+    assert len(primera["items"]) == 2
+    assert primera["saldo_total_general"] == total
+    assert segunda["saldo_total_general"] == total
+    assert filtrado["saldo_total_general"] == filtrado["items"][0].saldo_pendiente
+    assert listar(busqueda="no existe")["saldo_total_general"] == Decimal("0.00")
+
+
+@pytest.mark.parametrize("con_deuda", [True, False])
+def test_la_descripcion_del_abono_general_bcv_queda_en_el_movimiento_del_excedente(db_session, con_deuda):
+    admin = crear_usuario_admin(db_session)
+    if con_deuda:
+        _, cuenta, cliente = _emitir_credito_bcv(db_session, admin)
+        monto = cuenta.saldo_pendiente + Decimal("15.00")
+    else:
+        cliente = crear_cliente(db_session)
+        monto = Decimal("15.00")
+    caja = _caja_abierta(db_session, admin)
+
+    PagoBCVService.aplicar_abono_general_cliente_bcv(
+        db_session,
+        id_cliente=cliente.id_cliente,
+        monto_abono=monto,
+        tasa_cambio=Decimal("40.00"),
+        metodo_pago="efectivo",
+        id_caja=caja.id_caja,
+        descripcion="ANTICIPO PEDIDO 77",
+        id_usuario=admin.id_usuario,
+    )
+
+    descripciones = [m.descripcion_movimiento for m in db_session.query(CajaMovimiento)]
+    (excedente,) = [d for d in descripciones if d.startswith("Sobreabono BCV")]
+    assert excedente.endswith(" - ANTICIPO PEDIDO 77")

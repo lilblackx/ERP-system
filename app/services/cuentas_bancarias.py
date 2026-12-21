@@ -1,11 +1,13 @@
 import datetime
 
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.models import BancoMovimiento, CuentaBancaria, PagoCobro, PagoCobroBCV, PagoComision, PagoProveedor
 from app.services.auditoria import AuditoriaService
 from app.services.busqueda_sql import contiene, patron_contiene
+from app.services.db_utils import es_duplicado
 from app.services.moneda_cuentas import MONEDAS_CUENTA
 from app.services.paginacion import paginar
 from app.services.permisos import require_permiso
@@ -76,6 +78,16 @@ class CuentaBancariaService:
             raise ValueError(f"moneda debe ser una de {MONEDAS_CUENTA}")
 
     @staticmethod
+    def _confirmar(session: Session, numero_cuenta: str | None) -> None:
+        try:
+            session.commit()
+        except IntegrityError as e:
+            session.rollback()
+            if es_duplicado(e, "UQ_cuentas_bancarias_numero_cuenta"):
+                raise ValueError(f"Ya existe una cuenta bancaria con numero_cuenta='{numero_cuenta}'") from e
+            raise
+
+    @staticmethod
     def crear(session: Session, **datos) -> CuentaBancaria:
         require_permiso(session, datos.get("creado_por"), "bancos", "crear")
         CuentaBancariaService._validar_requeridos(datos)
@@ -85,7 +97,7 @@ class CuentaBancariaService:
             datos["fecha_creacion"] = datetime.datetime.now()
         cuenta = CuentaBancaria(**datos)
         session.add(cuenta)
-        session.commit()
+        CuentaBancariaService._confirmar(session, datos.get("numero_cuenta"))
         session.refresh(cuenta)
 
         AuditoriaService.registrar_evento(
@@ -102,20 +114,17 @@ class CuentaBancariaService:
 
     @staticmethod
     def _reclasificar_saldo_local(cuenta: CuentaBancaria, moneda_anterior: str | None) -> None:
-        """El monto "local" de los movimientos va a `saldo_total_banco_bs` (cuentas VES/USD) o a
-        `saldo_total_banco_cop` (cuentas COP). Si la cuenta pasa de VES a COP (o al reves) su saldo local pasa
-        de una columna a la otra, para que los pesos no queden contados como bolivares ni al reves."""
+        """El monto "local" de los movimientos va a `saldo_total_banco_bs` (cuentas VES) o a `saldo_total_banco_cop`
+        (cuentas COP); una cuenta en dolares no lleva saldo local (migrations/0102). Al cambiarle la moneda a una cuenta
+        su saldo local pasa a la columna de la nueva moneda, para que los pesos no queden contados como bolivares ni al
+        reves. Una cuenta que pasa a dolares deja ambos en cero: ese saldo local no es un saldo en dolares (su saldo en
+        dolares, `saldo_total_banco`, no cambia)."""
         nueva = cuenta.moneda
         if moneda_anterior == nueva:
             return
-        bs = cuenta.saldo_total_banco_bs or 0
-        cop = cuenta.saldo_total_banco_cop or 0
-        if moneda_anterior != "COP" and nueva == "COP":
-            cuenta.saldo_total_banco_cop = cop + bs
-            cuenta.saldo_total_banco_bs = 0
-        elif moneda_anterior == "COP" and nueva != "COP":
-            cuenta.saldo_total_banco_bs = bs + cop
-            cuenta.saldo_total_banco_cop = 0
+        local = (cuenta.saldo_total_banco_bs or 0) + (cuenta.saldo_total_banco_cop or 0)
+        cuenta.saldo_total_banco_bs = local if nueva == "VES" else 0
+        cuenta.saldo_total_banco_cop = local if nueva == "COP" else 0
 
     @staticmethod
     def resumen_uso(session: Session, id_cuenta: int, id_usuario: int | None = None) -> dict:
@@ -199,7 +208,7 @@ class CuentaBancariaService:
         for campo, valor in datos.items():
             setattr(cuenta, campo, valor)
         CuentaBancariaService._reclasificar_saldo_local(cuenta, moneda_anterior)
-        session.commit()
+        CuentaBancariaService._confirmar(session, nuevo_numero)
         session.refresh(cuenta)
 
         AuditoriaService.registrar_evento(

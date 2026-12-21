@@ -1,8 +1,10 @@
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models import Categoria, Inventario
 from app.services.auditoria import AuditoriaService
+from app.services.db_utils import es_duplicado
 from app.services.permisos import require_permiso
 
 
@@ -48,11 +50,23 @@ class CategoriaService:
         return session.query(Inventario).filter(Inventario.id_categoria == id_categoria).count()
 
     @staticmethod
+    def _confirmar(session: Session, nombre: str | None) -> None:
+        try:
+            session.commit()
+        except IntegrityError as e:
+            session.rollback()
+            if es_duplicado(e, "UQ_categorias_nombre"):
+                raise ValueError(f"Ya existe una categoría llamada '{nombre}'") from e
+            raise
+
+    @staticmethod
     def crear(session: Session, **datos) -> Categoria:
         require_permiso(session, datos.get("creado_por"), "categorias", "crear")
+        if datos.get("nombre"):
+            datos["nombre"] = datos["nombre"].strip()
         categoria = Categoria(**datos)
         session.add(categoria)
-        session.commit()
+        CategoriaService._confirmar(session, datos.get("nombre"))
         session.refresh(categoria)
 
         AuditoriaService.registrar_evento(
@@ -73,9 +87,11 @@ class CategoriaService:
         categoria = session.get(Categoria, id_categoria)
         if categoria is None:
             raise ValueError("Categoria no encontrada")
+        if datos.get("nombre"):
+            datos["nombre"] = datos["nombre"].strip()
         for campo, valor in datos.items():
             setattr(categoria, campo, valor)
-        session.commit()
+        CategoriaService._confirmar(session, datos.get("nombre"))
         session.refresh(categoria)
 
         AuditoriaService.registrar_evento(

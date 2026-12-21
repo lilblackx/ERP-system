@@ -12,6 +12,7 @@ from sqlalchemy.exc import ProgrammingError
 
 from app.db.models import BancoMovimiento, CajaMovimiento, PagoCobro, PagoProveedor
 from app.services.compras import CompraService
+from app.services.notas_credito import NotaCreditoService
 from app.services.pagos import PagoService
 from app.services.permisos import PermisoDenegadoError
 from app.services.tesoreria import CajaService
@@ -200,6 +201,71 @@ def test_registrar_pago_cobro_por_banco_con_tasa_y_bolivares(db_session):
     assert movimiento.monto_movimiento == Decimal("10.00")
     assert movimiento.tipo_movimiento == "abono"
     assert movimiento.id_pago_cobro == pago.id_pago_cobro
+
+
+def test_buscar_pagos_por_referencia_cubre_ambas_carteras(db_session):
+    """La busqueda para el aviso de referencia duplicada encuentra el pago en la
+    cartera normal Y en la BCV (aunque el banco sea otro), con monto/cliente/fecha/
+    banco; vacia o sin coincidencias devuelve []."""
+    from app.db.models import CuentaPorCobrarBCV
+    from app.services.pagos_bcv import PagoBCVService
+
+    cxc, admin = _crear_cxc(db_session, Decimal("100.00"))
+    cuenta = crear_cuenta_bancaria(db_session, saldo_total_banco=Decimal("500.00"))
+    PagoService.registrar_pago_cobro(
+        db_session,
+        id_cuenta_por_cobrar=cxc.id_cuenta_por_cobrar,
+        monto=Decimal("30.00"),
+        metodo_pago="transferencia",
+        id_cuenta_bancaria=cuenta.id_cuenta,
+        referencia="REF-DUP-1",
+        id_usuario=admin.id_usuario,
+    )
+
+    # Un pago BCV con la MISMA referencia (otro banco): tambien debe aparecer.
+    vendedor = crear_vendedor(db_session)
+    producto = crear_producto(db_session, cantidad_unidad=100)
+    crear_precio_producto(db_session, producto, "100.00")
+    cliente_bcv = crear_cliente(db_session, limite_credito=Decimal("100000.00"))
+    factura_bcv = VentaService.emitir_factura(
+        db_session,
+        id_cliente=cliente_bcv.id_cliente,
+        id_usuario=admin.id_usuario,
+        id_vendedor=vendedor.id_vendedor,
+        condicion_pago="credito",
+        items=[{"id_producto": producto.id_producto, "cantidad": 1, "precio_unitario": "100.00"}],
+        porcentaje_bcv=Decimal("10"),
+    )
+    cuenta_bcv = db_session.query(CuentaPorCobrarBCV).filter_by(id_factura=factura_bcv.id_factura).one()
+    cuenta_bcv_banco = crear_cuenta_bancaria(db_session, saldo_total_banco=Decimal("0.00"))
+    PagoBCVService.registrar_pago_cobro_bcv(
+        db_session,
+        id_cuenta_por_cobrar=cuenta_bcv.id_cuenta_por_cobrar,
+        monto=Decimal("20.00"),
+        metodo_pago="transferencia",
+        monto_moneda_origen=Decimal("800.00"),
+        monto_bolivares=Decimal("800.00"),
+        tasa_cambio=Decimal("40.00"),
+        id_cuenta_bancaria=cuenta_bcv_banco.id_cuenta,
+        referencia="REF-DUP-1",
+        id_usuario=admin.id_usuario,
+    )
+
+    resultados = PagoService.buscar_pagos_por_referencia(db_session, "REF-DUP-1")
+    assert len(resultados) == 2
+    por_cartera = {r["cartera"]: r for r in resultados}
+    normal = por_cartera["Normal"]
+    assert normal["monto"] == Decimal("30.00")
+    assert normal["banco"] == cuenta.banco.nombre_banco
+    assert normal["fecha"] is not None
+    assert normal["cliente"]
+    bcv = por_cartera["BCV"]
+    assert bcv["monto"] == Decimal("20.00")
+    assert bcv["banco"] == cuenta_bcv_banco.banco.nombre_banco
+
+    assert PagoService.buscar_pagos_por_referencia(db_session, "OTRA-REF") == []
+    assert PagoService.buscar_pagos_por_referencia(db_session, "") == []
+    assert PagoService.buscar_pagos_por_referencia(db_session, None) == []
 
 
 def test_registrar_pago_cobro_por_banco_cuenta_inactiva_falla(db_session):
@@ -803,17 +869,21 @@ def test_aplicar_abono_general_validaciones_basicas(db_session):
             id_usuario=admin.id_usuario,
         )
 
-    # Test cliente sin facturas pendientes
-    with pytest.raises(ValueError, match="no tiene facturas pendientes"):
-        PagoService.aplicar_abono_general_cliente(
-            db_session,
-            id_cliente=cliente.id_cliente,
-            monto_abono=Decimal("100.00"),
-            tasa_cambio=Decimal("900.00"),
-            metodo_pago="efectivo",
-            id_caja=caja.id_caja,
-            id_usuario=admin.id_usuario,
-        )
+    # Test cliente sin facturas pendientes: el abono completo queda como
+    # saldo a favor (nota de crédito) en vez de rechazarse.
+    res = PagoService.aplicar_abono_general_cliente(
+        db_session,
+        id_cliente=cliente.id_cliente,
+        monto_abono=Decimal("100.00"),
+        tasa_cambio=Decimal("900.00"),
+        metodo_pago="efectivo",
+        id_caja=caja.id_caja,
+        id_usuario=admin.id_usuario,
+    )
+    assert res["monto_total_aplicado"] == 0
+    assert res["saldo_restante"] == Decimal("100.00")
+    assert res["es_sobreabono"] is True
+    assert res["nota_credito_id"] is not None
 
 
 def test_aplicar_abono_general_transaccion_atomica(db_session):
@@ -1325,8 +1395,8 @@ def test_listar_cuentas_por_cobrar_por_cliente_no_trae_las_ya_pagadas_y_usa_poca
         event.remove(motor, "before_cursor_execute", _contar)
 
     assert sorted(f["saldo_total"] for f in resultado["items"]) == [Decimal("100.00"), Decimal("120.00")]
-    # permiso (1) + listado (1): sin una consulta extra por cuenta
-    assert len(consultas) <= 3, consultas
+    # permiso (2) + listado (1) + saldos a favor de las notas (1): fijas, ninguna extra por cuenta
+    assert len(consultas) <= 4, consultas
 
 
 # --- Zelle / Binance: la tasa del abono general es opcional -------------------
@@ -1447,7 +1517,7 @@ def test_abono_general_por_zelle_con_tasa_cero_o_negativa_se_rechaza(db_session)
             )
 
 
-def test_cartera_por_cliente_muestra_el_mayor_saldo_a_favor_de_sus_cuentas(db_session):
+def test_cartera_por_cliente_muestra_el_saldo_a_favor_de_sus_notas_y_no_la_copia_de_las_cuentas(db_session):
     from app.db.models import CuentaPorCobrar
 
     admin = crear_usuario_admin(db_session)
@@ -1464,9 +1534,13 @@ def test_cartera_por_cliente_muestra_el_mayor_saldo_a_favor_de_sus_cuentas(db_se
             condicion_pago="credito",
             items=[{"id_producto": producto.id_producto, "cantidad": 1, "precio_unitario": "10.00"}],
         )
-    cuentas = db_session.query(CuentaPorCobrar).order_by(CuentaPorCobrar.id_cuenta_por_cobrar).all()
-    cuentas[0].saldo_favor = Decimal("3.00")
-    cuentas[1].saldo_favor = Decimal("7.50")
+    primera = db_session.query(CuentaPorCobrar).order_by(CuentaPorCobrar.id_cuenta_por_cobrar).first()
+    # Dos notas posteriores a las facturas (no se aplican solas) y una copia desactualizada en una cuenta.
+    for monto in ("3.00", "4.50"):
+        NotaCreditoService.crear_nota_credito_cliente(
+            db_session, cliente.id_cliente, primera.id_factura, Decimal(monto), "devolucion", admin.id_usuario
+        )
+    primera.saldo_favor = Decimal("99.00")
     db_session.commit()
 
     filas = PagoService.listar_cuentas_por_cobrar_por_cliente(db_session, id_usuario=admin.id_usuario)["items"]
@@ -1474,3 +1548,24 @@ def test_cartera_por_cliente_muestra_el_mayor_saldo_a_favor_de_sus_cuentas(db_se
     fila = next(f for f in filas if f["id_cliente"] == cliente.id_cliente)
     assert fila["saldo_total"] == Decimal("20.00")
     assert fila["saldo_favor"] == Decimal("7.50")
+
+
+@pytest.mark.parametrize("metodo", ["zelle", "binance"])
+def test_registrar_pago_proveedor_desde_cuenta_en_dolares(db_session, metodo):
+    cxp, admin = _crear_cxp(db_session, Decimal("80.00"))
+    cuenta = crear_cuenta_bancaria(db_session, saldo_total_banco=Decimal("500.00"), moneda="USD")
+
+    pago = PagoService.registrar_pago_proveedor(
+        db_session,
+        id_cuenta_por_pagar=cxp.id_cuenta,
+        monto=Decimal("30.00"),
+        metodo_pago=metodo,
+        id_cuenta_bancaria=cuenta.id_cuenta,
+        id_usuario=admin.id_usuario,
+    )
+
+    assert pago.id_pago_proveedor is not None
+    db_session.refresh(cxp)
+    db_session.refresh(cuenta)
+    assert (cxp.saldo_pendiente, cxp.estado) == (Decimal("50.00"), "parcial")
+    assert (cuenta.saldo_total_banco, cuenta.saldo_total_banco_bs) == (Decimal("470.00"), Decimal("0.00"))

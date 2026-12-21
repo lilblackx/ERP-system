@@ -35,7 +35,6 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSizePolicy,
     QSpacerItem,
@@ -47,12 +46,12 @@ from PySide6.QtWidgets import (
 )
 from sqlalchemy.orm import Session
 
-from app.db.models import CompraOC, NotaDevolucionDetalle, NotaRecepcion, Usuario
+from app.db.models import Compra, CompraOC, NotaDevolucionDetalle, NotaRecepcion, Usuario
 from app.services.compra_oc import CompraOCService
 from app.services.compras import CompraService, cantidades_por_facturar
 from app.services.empresa import EmpresaService
 from app.services.exportacion import exportar_excel, exportar_pdf, valor_para_exportar
-from app.services.inventario import ProductoService
+from app.services.inventario import PrecioService, ProductoService
 from app.services.nota_recepcion import NotaRecepcionService
 from app.services.permisos import PermisoDenegadoError
 from app.services.proveedores import ProveedorService
@@ -61,6 +60,7 @@ from app.ui.auto_refresco import AutoRefresco
 from app.ui.calendario import preparar_campo_fecha
 from app.ui.carga_asincrona import CargaAsincronaMixin
 from app.ui.compra_detalle_dialog import CompraDetalleDialog
+from app.ui.confirmacion import Resumen, Tabla, confirmar_operacion, formatear_cantidad, monto_usd
 from app.ui.exportacion_completa import POR_PAGINA_EXPORTACION, ExportacionCompletaMixin
 from app.ui.message_box import MessageBox
 from app.ui.nota_recepcion_detalle_dialog import NotaRecepcionDetalleDialog
@@ -409,9 +409,30 @@ class OrdenCompraFormDialog(QDialog):
         fila_agregar.addWidget(btn_agregar)
         layout.addLayout(fila_agregar)
 
-        self.tabla_items = _tabla_lecturas(["Producto", "Cantidad", "Precio Unit.", "Subtotal", ""])
-        self.tabla_items.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        self.tabla_items.setColumnWidth(4, 70)
+        # Precios de venta del producto (Precio 1/2/3 de producto_precios): al crear la
+        # OC se vuelcan a la ficha del producto junto con el costo (precio_unitario de
+        # la linea). Vacio = conservar el precio que ya tiene el producto.
+        fila_precios = QHBoxLayout()
+        fila_precios.setSpacing(6)
+        lbl_precios = QLabel("Precios de venta:")
+        lbl_precios.setStyleSheet(f"font-size: 12px; color: {COLOR_TEXT_MUTED};")
+        fila_precios.addWidget(lbl_precios)
+        self.precio_venta_inputs = []
+        for i in range(1, 4):
+            lbl_num = QLabel(f"P{i}")
+            lbl_num.setStyleSheet(f"font-size: 12px; color: {COLOR_TEXT_MUTED};")
+            fila_precios.addWidget(lbl_num)
+            inp = NumericLineEdit(NumericFieldType.AMOUNT, decimals=2, min_value=Decimal("0"))
+            inp.setFixedHeight(32)
+            inp.setFixedWidth(90)
+            self.precio_venta_inputs.append(inp)
+            fila_precios.addWidget(inp)
+        fila_precios.addStretch()
+        layout.addLayout(fila_precios)
+
+        self.tabla_items = _tabla_lecturas(["Producto", "Cantidad", "Precio Unit.", "Subtotal", "Precios Venta", ""])
+        self.tabla_items.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
+        self.tabla_items.setColumnWidth(5, 70)
         alinear_encabezados(
             self.tabla_items,
             {
@@ -419,6 +440,7 @@ class OrdenCompraFormDialog(QDialog):
                 1: Qt.AlignmentFlag.AlignRight,
                 2: Qt.AlignmentFlag.AlignRight,
                 3: Qt.AlignmentFlag.AlignRight,
+                4: Qt.AlignmentFlag.AlignLeft,
             },
         )
         self.tabla_items.setMinimumHeight(140)
@@ -520,11 +542,25 @@ class OrdenCompraFormDialog(QDialog):
     def _on_producto_cambiado(self) -> None:
         id_producto = self.producto_combo.currentData()
         self.cantidad_input.set_value(1)
+        for inp in self.precio_venta_inputs:
+            inp.set_value(None)
         if id_producto is None:
             self.precio_input.set_value(0)
             return
         producto = next((p for p in self._productos if p.id_producto == id_producto), None)
         self.precio_input.set_value(producto.costo_producto if producto and producto.costo_producto else 0)
+        # Precargar los precios de venta actuales del producto: lo que el usuario no
+        # toque se conserva al crear la OC. Sin permiso de lectura quedan vacios.
+        try:
+            precio = PrecioService.obtener_precio(self.session, id_producto, id_usuario=self.id_usuario)
+        except PermisoDenegadoError:
+            precio = None
+        if precio is not None:
+            for inp, valor in zip(
+                self.precio_venta_inputs, (precio.precio_1, precio.precio_2, precio.precio_3), strict=True
+            ):
+                if valor:
+                    inp.set_value(valor)
 
     # ── Carrito ────────────────────────────────────────────────────────────
 
@@ -538,13 +574,22 @@ class OrdenCompraFormDialog(QDialog):
         # los usa con precision completa -- pasar por float perderia esos 4 decimales.
         cantidad = self.cantidad_input.get_value()
         precio = self.precio_input.get_value()
-        if cantidad <= 0 or precio <= 0:
+        if cantidad is None or cantidad <= 0 or precio is None or precio <= 0:
             MessageBox.warning(self, "Datos inválidos", "Cantidad y precio deben ser mayores a cero.")
             return
+        # 0/vacio en un precio de venta = "conservar el actual" (None), no ponerlo en 0.
+        precios_venta = {
+            f"precio_{i}": (valor if (valor := inp.get_value()) is not None and valor > 0 else None)
+            for i, inp in enumerate(self.precio_venta_inputs, start=1)
+        }
+        if not any(precios_venta.values()):
+            precios_venta = None
         nombre = self.producto_combo.currentText()
         existente = next((it for it in self.items if it["id_producto"] == id_producto), None)
         if existente is not None:
             existente["cantidad"] += cantidad
+            if precios_venta is not None:
+                existente["precios_venta"] = precios_venta
         else:
             self.items.append(
                 {
@@ -552,6 +597,7 @@ class OrdenCompraFormDialog(QDialog):
                     "nombre_producto": nombre,
                     "cantidad": cantidad,
                     "precio": precio,
+                    "precios_venta": precios_venta,
                 }
             )
         self._refrescar_tabla()
@@ -582,6 +628,18 @@ class OrdenCompraFormDialog(QDialog):
             item_subtotal = QTableWidgetItem(f"${float(subtotal):,.2f}")
             item_subtotal.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.tabla_items.setItem(fila, 3, item_subtotal)
+
+            precios = item.get("precios_venta")
+            if precios:
+                valores = (precios["precio_1"], precios["precio_2"], precios["precio_3"])
+                partes = [f"P{i}: ${float(v):,.2f}" for i, v in enumerate(valores, start=1) if v]
+                texto_precios = "  ".join(partes) if partes else "—"
+            else:
+                texto_precios = "—"
+            item_precios = QTableWidgetItem(texto_precios)
+            item_precios.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            self.tabla_items.setItem(fila, 4, item_precios)
+
             btn_quitar = QPushButton()
             btn_quitar.setObjectName("BtnQuitarIcono")
             btn_quitar.setIcon(qta.icon("fa5s.trash-alt", color=COLOR_DANGER))
@@ -589,7 +647,7 @@ class OrdenCompraFormDialog(QDialog):
             btn_quitar.setFixedSize(26, 26)
             btn_quitar.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_quitar.clicked.connect(lambda checked, i=fila: self._quitar_item(i))
-            self.tabla_items.setCellWidget(fila, 4, btn_quitar)
+            self.tabla_items.setCellWidget(fila, 5, btn_quitar)
 
         # setCellWidget() no ajusta la altura de fila sola (a diferencia de un
         # QTableWidgetItem de texto, cuyo sizeHint si participa del calculo automatico) --
@@ -621,6 +679,7 @@ class OrdenCompraFormDialog(QDialog):
                         "id_producto": it["id_producto"],
                         "cantidad_solicitada": it["cantidad"],
                         "precio_unitario": it["precio"],
+                        "precios_venta": it.get("precios_venta"),
                     }
                     for it in self.items
                 ],
@@ -900,8 +959,17 @@ class EnmiendaOCDialog(QDialog):
             self.session, self.id_usuario, "compras", "autorizar_enmienda_oc"
         )
         if puede_autorizar:
-            respuesta = MessageBox.question(self, "Enmienda propuesta", "¿Autorizar esta enmienda ahora mismo?")
-            if respuesta == QMessageBox.StandardButton.Yes:
+            if confirmar_operacion(
+                self,
+                Resumen(
+                    "Enmienda propuesta",
+                    "Autorizar ahora",
+                    subtitulo=f"Orden de compra {self.oc.numero_oc}",
+                    icono="fa5s.clipboard-check",
+                    mensaje="¿Autorizar esta enmienda ahora mismo?",
+                    cancelar="Después",
+                ),
+            ):
                 try:
                     CompraOCService.autorizar_enmienda(
                         self.session,
@@ -1026,6 +1094,31 @@ class NotaRecepcionFormDialog(QDialog):
         footer.addWidget(self.btn_registrar)
         root.addLayout(footer)
 
+    def _confirmar_recepcion(self, items: list[dict]) -> bool:
+        productos = {d.id_detalle: d.producto for d in self.detalles_pendientes}
+        filas = []
+        for item in items:
+            producto = productos[item["id_oc_detalle"]]
+            filas.append(
+                (
+                    producto.nombre_producto if producto else "Producto",
+                    formatear_cantidad(item["cantidad_recibida"]),
+                    formatear_cantidad(item["cantidad_rechazada"] or 0),
+                )
+            )
+        return confirmar_operacion(
+            self,
+            Resumen(
+                "Confirmar recepción",
+                "Registrar recepción",
+                subtitulo=f"Orden de compra {self.oc.numero_oc}",
+                icono="fa5s.boxes",
+                tabla=Tabla(("Producto", "Recibido", "Rechazado"), filas),
+                datos=[("Observaciones", self.observaciones_input.text().strip())],
+                aviso="La recepción actualiza el inventario y no se puede anular desde el sistema.",
+            ),
+        )
+
     def _on_recibida_cambiada(self, fila: int, valor: Decimal | None) -> None:
         # NumericLineEdit no tiene un equivalente a QDoubleSpinBox.setRange() que reclame
         # automaticamente el valor actual si queda fuera del nuevo tope -- se hace a mano
@@ -1055,6 +1148,9 @@ class NotaRecepcionFormDialog(QDialog):
                 "Nada que recibir",
                 "Ingrese al menos una cantidad recibida mayor a cero.",
             )
+            return
+
+        if not self._confirmar_recepcion(items):
             return
 
         self.btn_registrar.setEnabled(False)
@@ -1204,6 +1300,28 @@ class NotaDevolucionFormDialog(QDialog):
             )
             return
 
+        filas = [
+            (
+                detalle.producto.nombre_producto if detalle.producto else "Producto",
+                formatear_cantidad(spin.get_value()),
+            )
+            for spin, (detalle, _disponible) in zip(self._spins, self.lineas_disponibles, strict=True)
+            if spin.get_value() > 0
+        ]
+        if not confirmar_operacion(
+            self,
+            Resumen(
+                "Confirmar devolución a proveedor",
+                "Registrar devolución",
+                subtitulo=f"Recepción {self.nr.numero_nr}",
+                icono="fa5s.undo",
+                tabla=Tabla(("Producto", "A devolver"), filas),
+                datos=[("Motivo", self.motivo_combo.currentText())],
+                aviso="Una vez registrada, la devolución no se puede anular desde el sistema.",
+            ),
+        ):
+            return
+
         self.btn_registrar.setEnabled(False)
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
@@ -1251,6 +1369,7 @@ class CompraDesdeOCFormDialog(QDialog):
         self.id_usuario = id_usuario
         self.oc = oc
         self.pago: dict | None = None
+        self.origen_del_pago = ""  # nombre de la caja o cuenta elegida, para el resumen de la confirmacion
         self.compra_creada = None
         datos = CompraOCService.obtener_oc(session, oc.id_oc, id_usuario=id_usuario)
         # Mismo calculo que valida el servicio (recibido - rechazado - facturado): antes
@@ -1375,6 +1494,42 @@ class CompraDesdeOCFormDialog(QDialog):
             for spin, (detalle, _) in zip(self._spins, self.lineas_disponibles, strict=True)
         )
 
+    def _confirmar_factura(self, es_contado: bool) -> bool:
+        filas = [
+            (
+                detalle.producto.nombre_producto if detalle.producto else "Producto",
+                formatear_cantidad(spin.get_value()),
+                monto_usd(detalle.precio_unitario),
+                monto_usd(float(spin.get_value()) * float(detalle.precio_unitario)),
+            )
+            for spin, (detalle, _) in zip(self._spins, self.lineas_disponibles, strict=True)
+            if spin.get_value() > 0
+        ]
+        proveedor = getattr(self.oc, "proveedor", None)
+        resumen = Resumen(
+            "Confirmar factura de contado" if es_contado else "Confirmar factura a crédito",
+            "Registrar y pagar" if es_contado else "Registrar factura",
+            subtitulo=" · ".join(
+                filter(None, [proveedor.nombre_razon_social if proveedor else None, self.oc.numero_oc])
+            ),
+            icono="fa5s.file-invoice-dollar",
+            tabla=Tabla(("Producto", "Cant.", "Costo", "Subtotal"), filas),
+            monto=("Total a pagar ahora" if es_contado else "Total a crédito", monto_usd(self._total_actual())),
+            aviso="Se creará la deuda con el proveedor.",
+        )
+        if es_contado:
+            metodo = _ETIQUETAS_METODO.get(self.pago["metodo_pago"], self.pago["metodo_pago"])
+            monto = _as_decimal(self.pago["monto_moneda_origen"])
+            resumen.datos = [
+                ("Pago", f"{metodo} · {self.pago['moneda']} {float(monto):,.2f}"),
+                ("Sale de", self.origen_del_pago),
+                ("Referencia", self.pago.get("referencia")),
+            ]
+            resumen.aviso = (
+                "Se paga al proveedor ahora. Si después anula la factura, lo pagado queda como nota de crédito a favor."
+            )
+        return confirmar_operacion(self, resumen)
+
     def _refrescar_total(self) -> None:
         total_actual = self._total_actual()
         self.lbl_total.setText(f"Total: ${float(total_actual):,.2f}")
@@ -1395,6 +1550,7 @@ class CompraDesdeOCFormDialog(QDialog):
         )
         if dialogo.exec() == QDialog.DialogCode.Accepted:
             self.pago = dialogo.get_data()
+            self.origen_del_pago = dialogo.origen_combo.currentText()
             metodo = _ETIQUETAS_METODO.get(self.pago["metodo_pago"], self.pago["metodo_pago"])
             monto_origen = _as_decimal(self.pago["monto_moneda_origen"])
             self.lbl_pago_resumen.setText(f"{metodo} · {self.pago['moneda']} {float(monto_origen):,.2f}")
@@ -1420,6 +1576,9 @@ class CompraDesdeOCFormDialog(QDialog):
                 "Pago requerido",
                 "Configure el pago de contado antes de registrar la factura.",
             )
+            return
+
+        if not self._confirmar_factura(es_contado):
             return
 
         self.btn_registrar.setEnabled(False)
@@ -1457,6 +1616,38 @@ class CompraDesdeOCFormDialog(QDialog):
 # Vista principal: 3 pestanas (CxP se movio a app/ui/cuentas_por_pagar_panel.py,
 # modulo aparte -- ver CuentasPorPagarPanel/PagoProveedorDialog en ese archivo)
 # =============================================================================
+
+
+def _resumen_anular_compra(session_factory, id_compra: int, motivo: str) -> Resumen:
+    subtitulo, total = "", None
+    session = session_factory()
+    try:
+        compra = session.get(Compra, id_compra)
+        if compra is not None:
+            proveedor = compra.proveedor.nombre_razon_social if compra.proveedor else None
+            subtitulo = " · ".join(filter(None, [compra.numero_compra, proveedor]))
+            total = monto_usd(compra.total_compra)
+    except Exception:  # sin estos datos igual se puede confirmar: la anulacion valida por su cuenta
+        logger.warning("No se pudo leer la compra %s para el resumen de anulacion", id_compra, exc_info=True)
+    finally:
+        session.close()
+    return Resumen(
+        "Anular factura de compra",
+        "Anular compra",
+        subtitulo=subtitulo,
+        icono="fa5s.ban",
+        datos=[("Total de la factura", total), ("Motivo", motivo)],
+        efectos=[
+            ("fa5s.boxes", "La mercancía sigue recibida en el inventario."),
+            ("fa5s.clipboard-list", "Podrá volver a facturarse desde la orden de compra."),
+            (
+                "fa5s.file-invoice-dollar",
+                "Lo pagado al proveedor queda como nota de crédito a favor (Cuentas por Pagar > Notas de crédito).",
+            ),
+        ],
+        aviso="La anulación no se puede deshacer.",
+        peligro=True,
+    )
 
 
 def _tarea_listar_ocs(session, **filtros):
@@ -1914,8 +2105,8 @@ class ComprasView(CargaAsincronaMixin, ExportacionCompletaMixin, MixinPermisos, 
                 f"No se pudo abrir el detalle de la orden de compra: {exc}",
             )
         finally:
-            session.close()
             self._abriendo_dialogo = False
+            session.close()
 
     # ── Pestana: Recepciones ─────────────────────────────────────────────
 
@@ -2318,14 +2509,7 @@ class ComprasView(CargaAsincronaMixin, ExportacionCompletaMixin, MixinPermisos, 
         motivo = motivo.strip()
         if not ok or not motivo:
             return
-        respuesta = MessageBox.question(
-            self,
-            "Confirmar",
-            "¿Anular esta factura de compra? La mercancía seguirá recibida en el inventario y "
-            "podrá volver a facturarse desde la ODC. Lo ya pagado al proveedor queda como nota "
-            "de crédito a favor (Cuentas por Pagar > Notas de crédito). No se puede deshacer.",
-        )
-        if respuesta != QMessageBox.StandardButton.Yes:
+        if not confirmar_operacion(self, _resumen_anular_compra(self.session_factory, id_compra, motivo)):
             return
 
         session = self.session_factory()

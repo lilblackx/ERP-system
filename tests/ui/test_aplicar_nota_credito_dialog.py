@@ -19,6 +19,7 @@ def _nota(saldo="500.00"):
         saldo_disponible=Decimal(saldo),
         id_nota_credito=1,
         estado="disponible",
+        es_bcv=False,
     )
 
 

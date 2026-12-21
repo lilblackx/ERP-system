@@ -204,6 +204,20 @@ def crear_caja(session: Session, **overrides) -> Caja:
     return caja
 
 
+def crear_caja_abierta(session: Session, saldo_apertura: Decimal | int = 0, **overrides) -> Caja:
+    """Caja con un turno ya abierto desde OTRA estacion. La app permite un solo turno por equipo y por usuario
+    (CajaService.abrir_caja), asi que los tests que necesitan varias cajas abiertas no pueden abrirlas todas
+    desde la PC que corre la suite."""
+    datos = {
+        "estado_caja": "ABIERTA",
+        "saldo_apertura": saldo_apertura,
+        "fecha_apertura": datetime.now(),
+        "equipo": _siguiente("PC-"),
+    }
+    datos.update(overrides)
+    return crear_caja(session, **datos)
+
+
 def crear_ruta(session: Session, **overrides) -> Ruta:
     datos = {"nombre_ruta": _siguiente("RUTA-")}
     datos.update(overrides)
