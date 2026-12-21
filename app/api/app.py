@@ -21,7 +21,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import update
 
-from app.api.factura_pdf import pdf_factura
+from app.api.factura_pdf import PdfNoDisponibleError, pdf_factura
 from app.api.limite import LimiteDeSolicitudes
 from app.config import desproteger_clave
 from app.db.models import Cliente, FacturaVenta, Inventario, ProductoPrecio, Usuario, Vendedor
@@ -595,6 +595,8 @@ def factura_pdf(id_factura: int, usuario_id: Annotated[int, Depends(_current_use
     with _session() as session:
         try:
             numero, contenido = pdf_factura(session, id_factura, usuario_id)
+        except PdfNoDisponibleError as exc:
+            raise HTTPException(503, str(exc)) from exc
         except (PermisoDenegadoError, ValueError) as exc:
             raise _error(exc) from exc
     nombre = re.sub(r"[^A-Za-z0-9_-]", "_", numero or f"factura-{id_factura}")

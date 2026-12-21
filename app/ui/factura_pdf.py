@@ -355,12 +355,25 @@ def generar_pdf_factura(datos: dict, config_empresa: ConfiguracionEmpresa | None
     """Escribe la factura como PDF directo en ruta_destino (elegida por el caller, ver
     patron ya usado en exportar_excel/app/services/exportacion.py -- se pide el destino
     ANTES de generar, se escribe directo ahi)."""
+    escribir_pdf(html_factura(datos, config_empresa), ruta_destino)
+
+
+def html_factura(datos: dict, config_empresa: ConfiguracionEmpresa | None) -> str:
+    """El documento como texto. No crea objetos de Qt y es lo unico que lee la factura de la base: la API movil lo arma
+    en el hilo de la solicitud (dueno de la sesion) y manda solo el texto a su hilo de Qt."""
+    return _armar_html(datos, config_empresa)
+
+
+def escribir_pdf(html_documento: str, ruta_destino: str) -> None:
+    """Dibuja en ruta_destino un documento ya armado con html_factura()."""
     impresora = QPrinter(QPrinter.PrinterMode.HighResolution)
     impresora.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
     impresora.setOutputFileName(ruta_destino)
     _configurar_pagina(impresora)
 
-    _documento(datos, config_empresa).print_(impresora)
+    documento = QTextDocument()
+    documento.setHtml(html_documento)
+    documento.print_(impresora)
 
 
 def _es_impresora_pdf(nombre_impresora: str) -> bool:

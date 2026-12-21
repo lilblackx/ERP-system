@@ -6,6 +6,7 @@ servicios llega intacto al celular.
 """
 
 import inspect
+import threading
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -677,8 +678,8 @@ def pdf_falso(monkeypatch):
     QApplication): aca importa que llegue la factura correcta, con el permiso y el alcance del vendedor."""
     generadas = []
 
-    def _generar(datos, config_empresa):
-        generadas.append((datos["factura"].id_factura, config_empresa))
+    def _generar(*recibido):
+        generadas.append(recibido)
         return b"%PDF-1.4 falso"
 
     monkeypatch.setattr(factura_pdf_api, "_generar_en_hilo_qt", _generar)
@@ -696,7 +697,9 @@ def test_el_vendedor_descarga_el_pdf_de_su_factura(http, db_session, pdf_falso):
     assert f'filename="{propia.numero_factura}.pdf"' in r.headers["content-disposition"]
     assert r.headers["cache-control"] == "no-store"
     assert r.content == b"%PDF-1.4 falso"
-    assert [id_factura for id_factura, _ in pdf_falso] == [propia.id_factura]
+    # Al hilo del PDF solo llega texto ya armado: nada que lo ate a la sesion de base de datos de la solicitud.
+    [(documento,)] = pdf_falso
+    assert isinstance(documento, str) and propia.numero_factura in documento
 
 
 def test_el_pdf_de_una_factura_ajena_responde_403_sin_generarlo(http, db_session, pdf_falso):
@@ -718,6 +721,62 @@ def test_el_pdf_exige_sesion(http, db_session, pdf_falso):
 
     assert http.get(f"/api/movil/facturas/{factura.id_factura}/pdf").status_code == 401
     assert pdf_falso == []
+
+
+def _vaciar_hilo_pdf():
+    factura_pdf_api._hilo_qt.submit(lambda: None).result(timeout=15)
+
+
+@pytest.fixture
+def pdf_atascado(monkeypatch):
+    """El dibujo se queda bloqueado hasta que el test activa `seguir`: un PDF atascado en el hilo de Qt."""
+    seguir = threading.Event()
+    dibujados = []
+
+    def _generar(*recibido):
+        dibujados.append(recibido)
+        seguir.wait(timeout=10)
+        return b"%PDF-1.4 falso"
+
+    monkeypatch.setattr(factura_pdf_api, "_generar_en_hilo_qt", _generar)
+    yield SimpleNamespace(seguir=seguir, dibujados=dibujados)
+    seguir.set()
+    _vaciar_hilo_pdf()
+
+
+def test_un_pdf_atascado_responde_503_y_el_que_esperaba_no_llega_a_dibujarse(
+    http, db_session, pdf_atascado, monkeypatch
+):
+    monkeypatch.setattr(factura_pdf_api, "_ESPERA_MAXIMA_S", 0.2)
+    monkeypatch.setattr(factura_pdf_api, "_cupos", threading.BoundedSemaphore(2))
+    esc = _escenario(db_session, stock=100)
+    url = f"/api/movil/facturas/{_factura(db_session, esc).id_factura}/pdf"
+
+    atascado = http.get(url, headers=_auth(esc.usuario))
+    en_espera = http.get(url, headers=_auth(esc.usuario))
+    pdf_atascado.seguir.set()
+    _vaciar_hilo_pdf()
+
+    assert (atascado.status_code, en_espera.status_code) == (503, 503)
+    assert len(pdf_atascado.dibujados) == 1
+    # El trabajo terminado y el cancelado devolvieron su cupo: con solo 2, el siguiente entra.
+    assert http.get(url, headers=_auth(esc.usuario)).status_code == 200
+
+
+def test_con_la_cola_de_pdf_llena_responde_503_sin_encolar(http, db_session, pdf_atascado, monkeypatch):
+    cupos = threading.BoundedSemaphore(1)
+    cupos.acquire()
+    monkeypatch.setattr(factura_pdf_api, "_cupos", cupos)
+    pdf_atascado.seguir.set()
+    esc = _escenario(db_session, stock=100)
+    url = f"/api/movil/facturas/{_factura(db_session, esc).id_factura}/pdf"
+
+    lleno = http.get(url, headers=_auth(esc.usuario))
+
+    assert lleno.status_code == 503
+    assert pdf_atascado.dibujados == []
+    cupos.release()
+    assert http.get(url, headers=_auth(esc.usuario)).status_code == 200
 
 
 def test_facturas_sin_permiso_de_ver_ventas_responde_403(http, db_session):
