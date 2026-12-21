@@ -1,8 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nexoerp_vendedores/screens/login_screen.dart';
 import 'package:nexoerp_vendedores/services/api_client.dart';
 import 'package:nexoerp_vendedores/services/session.dart';
+import 'package:nexoerp_vendedores/theme.dart';
 import 'package:provider/provider.dart';
 
 void main() {
@@ -15,10 +16,7 @@ void main() {
       ChangeNotifierProvider.value(
         value: session,
         child: MaterialApp(
-          theme: ThemeData(
-            colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF1565C0)),
-            useMaterial3: true,
-          ),
+          theme: buildNexoTheme(),
           home: const LoginScreen(),
         ),
       ),

@@ -1,10 +1,11 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import 'app_gate.dart';
 import 'services/api_client.dart';
 import 'services/session.dart';
+import 'theme.dart';
 
 const _apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -32,10 +33,7 @@ class NexoErpApp extends StatelessWidget {
     return MaterialApp(
       title: 'NexoERP Vendedores',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF1565C0)),
-        useMaterial3: true,
-      ),
+      theme: buildNexoTheme(),
       home: const AppGate(),
     );
   }

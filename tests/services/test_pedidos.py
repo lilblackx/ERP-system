@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
-from app.db.models import FacturaVenta, Pedido, Permiso
+from app.db.models import FacturaVenta, Pedido, Permiso, ProductoPrecio
 from app.services.pedidos import PedidoService
 from app.services.permisos import PermisoDenegadoError
 from app.services.reservas_stock import reservado_por_producto
@@ -205,6 +205,63 @@ def test_el_precio_de_un_vendedor_lo_fija_el_servidor_con_la_lista(db_session, e
     assert (unidad.precio_unitario, bulto.precio_unitario) == (Decimal("2.00"), Decimal("24.00"))
 
 
+@pytest.mark.parametrize(
+    ("nivel", "unidad", "bulto"),
+    [("precio_1", "2.00", "24.00"), ("precio_2", "1.80", "21.60"), ("precio_3", "1.70", "20.40")],
+)
+def test_el_vendedor_elige_el_precio_1_2_o_3_y_el_servidor_lo_busca(db_session, nivel, unidad, bulto):
+    """El precio que mande el celular no cuenta: el servidor pone el del nivel elegido (por unidad, el de la caja entre
+    sus unidades)."""
+    esc = _escenario(db_session, stock=100, precio="24.00", cantidad_caja=Decimal("12"))
+    precio = db_session.query(ProductoPrecio).filter_by(id_producto=esc.producto.id_producto).one()
+    precio.precio_2, precio.precio_3 = Decimal("21.60"), Decimal("20.40")
+    db_session.commit()
+    por_unidad = {**_items(esc, cantidad=6, precio="999")[0], "nivel_precio": nivel}
+    por_bulto = {**_items(esc, cantidad=1, precio="999", tipo_venta="bulto")[0], "nivel_precio": nivel}
+
+    pedido = _crear(db_session, esc, items=[por_unidad, por_bulto])
+
+    linea_unidad, linea_bulto = pedido.detalles
+    assert (linea_unidad.precio_unitario, linea_bulto.precio_unitario) == (Decimal(unidad), Decimal(bulto))
+
+
+def test_un_precio_que_el_producto_no_tiene_no_se_puede_elegir(db_session):
+    esc = _escenario(db_session)  # solo precio 1
+    item = {**_items(esc)[0], "nivel_precio": "precio_3"}
+
+    with pytest.raises(ValueError, match="no tiene precio 3"):
+        _crear(db_session, esc, items=[item])
+
+    assert db_session.query(Pedido).count() == 0
+
+
+@pytest.mark.parametrize("libre", ["25.75", "12.00"])
+def test_con_precio_libre_el_vendedor_pone_el_suyo(db_session, libre):
+    """Sobre el precio 1 genera comision al facturar; bajo el, la factura pide autorizacion de un supervisor."""
+    esc = _escenario(db_session, precio="20.00")
+    item = {**_items(esc, cantidad=2, precio=libre)[0], "nivel_precio": "libre"}
+
+    pedido = _crear(db_session, esc, items=[item])
+
+    assert pedido.detalles[0].precio_unitario == Decimal(libre)
+
+
+@pytest.mark.parametrize("libre", ["0", "-5", "NaN", None])
+def test_un_precio_libre_invalido_se_rechaza(db_session, libre):
+    esc = _escenario(db_session)
+    item = {**_items(esc, precio=libre)[0], "nivel_precio": "libre"}
+
+    with pytest.raises(ValueError):
+        _crear(db_session, esc, items=[item])
+
+
+def test_un_nivel_de_precio_desconocido_se_rechaza(db_session):
+    esc = _escenario(db_session)
+
+    with pytest.raises(ValueError, match="nivel_precio"):
+        _crear(db_session, esc, items=[{**_items(esc)[0], "nivel_precio": "precio_9"}])
+
+
 def test_un_vendedor_no_puede_pedir_un_producto_sin_precio_de_lista(db_session):
     esc = _escenario(db_session)
     sin_precio = crear_producto(db_session, cantidad_unidad=50)
@@ -298,6 +355,41 @@ def test_el_listado_filtra_por_estado(db_session):
     assert [p.id_pedido for p in enviados["items"]] == [uno.id_pedido]
     with pytest.raises(ValueError, match="estado debe ser"):
         PedidoService.listar_pedidos(db_session, esc.admin.id_usuario, estado="NADA")
+
+
+# -- Firma de cambios (recarga en vivo del panel) ----------------------------------------------------------------
+
+
+def test_la_firma_cambia_con_un_pedido_nuevo_y_con_cada_revision(db_session):
+    esc = _escenario(db_session)
+    vacia = PedidoService.firma_cambios(db_session, esc.admin.id_usuario)
+
+    pedido = _crear(db_session, esc)
+    con_pedido = PedidoService.firma_cambios(db_session, esc.admin.id_usuario)
+    PedidoService.aprobar_pedido(db_session, pedido.id_pedido, esc.admin.id_usuario)
+    aprobado = PedidoService.firma_cambios(db_session, esc.admin.id_usuario)
+
+    assert con_pedido != vacia and con_pedido[1] == pedido.id_pedido
+    assert aprobado != con_pedido and aprobado[:2] == con_pedido[:2]  # mismo pedido, otra modificacion
+    assert PedidoService.firma_cambios(db_session, esc.admin.id_usuario) == aprobado  # sin cambios, misma firma
+
+
+def test_la_firma_de_un_vendedor_no_cambia_con_pedidos_de_otro(db_session):
+    esc = _escenario(db_session)
+    otro = _escenario(db_session)
+    _crear(db_session, esc)
+    antes = PedidoService.firma_cambios(db_session, esc.usuario.id_usuario)
+
+    _crear(db_session, otro)
+
+    assert PedidoService.firma_cambios(db_session, esc.usuario.id_usuario) == antes
+
+
+def test_la_firma_exige_poder_ver_pedidos(db_session):
+    sin_permiso = crear_usuario(db_session, id_rol=crear_rol(db_session).id_rol)
+
+    with pytest.raises(PermisoDenegadoError):
+        PedidoService.firma_cambios(db_session, sin_permiso.id_usuario)
 
 
 # -- Revision: aprobar, rechazar, anular -----------------------------------------------------------------------

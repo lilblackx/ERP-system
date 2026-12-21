@@ -1,8 +1,17 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// Datos del keystore de release en android/key.properties (no va a git; ver key.properties.example).
+val propiedadesFirma = Properties().apply {
+    val archivo = rootProject.file("key.properties")
+    if (archivo.exists()) archivo.inputStream().use { load(it) }
+}
+val hayFirmaRelease = propiedadesFirma.getProperty("storeFile") != null
 
 android {
     namespace = "com.distribuidoradJ.nexoerp_vendedores"
@@ -29,11 +38,27 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hayFirmaRelease) {
+            create("release") {
+                keyAlias = propiedadesFirma.getProperty("keyAlias")
+                keyPassword = propiedadesFirma.getProperty("keyPassword")
+                storeFile = rootProject.file(propiedadesFirma.getProperty("storeFile"))
+                storePassword = propiedadesFirma.getProperty("storePassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            if (hayFirmaRelease) {
+                signingConfig = signingConfigs.getByName("release")
+            } else {
+                // Sin android/key.properties el release se firma con la llave de debug: sirve para probar en un
+                // equipo, NO para repartir ni publicar el APK.
+                logger.warn("AVISO: android/key.properties no existe; el release se firma con la llave de DEBUG.")
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 }

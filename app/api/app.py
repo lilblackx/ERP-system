@@ -8,25 +8,31 @@ una sola consulta lenta (o un lock de SQL Server) congelaria la API entera para 
 
 import hashlib
 import os
+import re
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 import jwt
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import update
 
+from app.api.factura_pdf import pdf_factura
 from app.api.limite import LimiteDeSolicitudes
 from app.config import desproteger_clave
 from app.db.models import Cliente, FacturaVenta, Inventario, ProductoPrecio, Usuario, Vendedor
 from app.db.session import SessionLocal
+from app.services.auditoria import AuditoriaService
 from app.services.auth import CuentaBloqueadaError, authenticate
+from app.services.licencia import LicenciaSoloLecturaError
 from app.services.pedidos import PedidoService
 from app.services.permisos import PermisoDenegadoError, require_permiso
 from app.services.recuperacion_acceso import RecuperacionAccesoService
+from app.services.reportes_vendedor import ReporteVendedorService
 from app.services.reservas_stock import reservado_por_producto
 from app.services.ventas import VentaService
 
@@ -48,10 +54,18 @@ class ItemPedido(BaseModel):
 
     id_producto: int = Field(gt=0)
     cantidad: Decimal = Field(gt=0)
-    # Se ignora: el precio de un vendedor lo fija el servidor con la lista (PedidoService.crear_pedido). Se sigue
-    # aceptando para no romper las versiones de la app que aun lo mandan.
+    # Que precio quiere el vendedor (PedidoService.NIVELES_PRECIO). Con uno de la lista el servidor pone el precio y
+    # `precio_unitario` se ignora; con "libre" es obligatorio. Sin el campo (versiones viejas de la app): precio_1.
+    nivel_precio: Literal["precio_1", "precio_2", "precio_3", "libre"] = "precio_1"
     precio_unitario: Decimal | None = Field(default=None, gt=0)
     tipo_venta: str = "unidad"
+
+    @model_validator(mode="after")
+    def _precio_libre_con_monto(self):
+        if self.nivel_precio == "libre" and self.precio_unitario is None:
+            raise ValueError("Un precio libre requiere precio_unitario")
+        return self
+
     descripcion: str | None = Field(default=None, max_length=255)
 
 
@@ -111,6 +125,7 @@ def _token(usuario: Usuario) -> str:
     claims = {
         "sub": str(usuario.id_usuario),
         "pv": _huella_de_clave(usuario.clave),
+        "sv": usuario.sesion_movil,
         "iat": now,
         "exp": now + TOKEN_TTL,
     }
@@ -153,17 +168,18 @@ def _current_user(
             credentials.credentials,
             _secret(),
             algorithms=["HS256"],
-            options={"require": ["exp", "iat", "sub", "pv"]},
+            options={"require": ["exp", "iat", "sub", "pv", "sv"]},
         )
         user_id = int(payload["sub"])
         huella = str(payload["pv"])
-    except (jwt.PyJWTError, KeyError, ValueError):
+        sesion = int(payload["sv"])
+    except (jwt.PyJWTError, KeyError, ValueError, TypeError):
         raise HTTPException(401, "Sesión inválida o expirada") from None
     with _session() as session:
         usuario = session.get(Usuario, user_id)
         if usuario is None or usuario.estado != "ACTIVO" or usuario.bloqueado_desde is not None:
             raise HTTPException(401, "Usuario inactivo o bloqueado")
-        if huella != _huella_de_clave(usuario.clave):
+        if huella != _huella_de_clave(usuario.clave) or sesion != usuario.sesion_movil:
             raise HTTPException(401, "Sesión inválida o expirada")
     return user_id
 
@@ -270,6 +286,20 @@ def login(datos: LoginRequest, request: Request):
                 "vendedor": {"id": vendedor.id_vendedor, "nombre": vendedor.nombre_vendedor} if vendedor else None,
             },
         }
+
+
+@app.post("/api/movil/logout", status_code=204)
+def logout(usuario_id: Annotated[int, Depends(_current_user)]):
+    """Cierra la sesion en el servidor: el token que hizo la llamada y los demas emitidos antes dejan de servir."""
+    with _session() as session:
+        session.execute(
+            update(Usuario).where(Usuario.id_usuario == usuario_id).values(sesion_movil=Usuario.sesion_movil + 1)
+        )
+        session.commit()
+        AuditoriaService.registrar_evento(
+            session, id_usuario=usuario_id, accion="LOGOUT_MOVIL", modulo="AUTH", detalle="Cierre de sesion movil"
+        )
+    return Response(status_code=204)
 
 
 @app.get("/api/movil/perfil")
@@ -416,14 +446,9 @@ def pedidos(
                 pagina=pagina,
                 por_pagina=por_pagina,
             )
-            items = []
-            for pedido in resultado["items"]:
-                try:
-                    items.append(
-                        _serializar_pedido(PedidoService.detalle_pedido(session, pedido.id_pedido, usuario_id))
-                    )
-                except (PermisoDenegadoError, ValueError):
-                    continue
+            # `listar_pedidos` ya filtro por permiso y por vendedor, y trajo lineas, cliente y vendedor: se arma todo
+            # con una consulta de productos para la pagina entera, no dos consultas por pedido.
+            items = [_serializar_pedido(datos) for datos in PedidoService.detalles_de(session, resultado["items"])]
             return {
                 "items": items,
                 "total": resultado["total"],
@@ -562,6 +587,85 @@ def factura(id_factura: int, usuario_id: Annotated[int, Depends(_current_user)])
             }
         except (PermisoDenegadoError, ValueError) as exc:
             raise _error(exc) from exc
+
+
+@app.get("/api/movil/facturas/{id_factura}/pdf")
+def factura_pdf(id_factura: int, usuario_id: Annotated[int, Depends(_current_user)]):
+    """La factura en PDF, el mismo documento que exporta la caja. El vendedor la ve, la comparte o la guarda."""
+    with _session() as session:
+        try:
+            numero, contenido = pdf_factura(session, id_factura, usuario_id)
+        except (PermisoDenegadoError, ValueError) as exc:
+            raise _error(exc) from exc
+    nombre = re.sub(r"[^A-Za-z0-9_-]", "_", numero or f"factura-{id_factura}")
+    return Response(
+        content=contenido,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{nombre}.pdf"', "Cache-Control": "no-store"},
+    )
+
+
+def _json_reporte(valor):
+    """Decimales como texto (igual que el resto de la API, sin perder centavos) y fechas en ISO."""
+    if isinstance(valor, dict):
+        return {clave: _json_reporte(dato) for clave, dato in valor.items()}
+    if isinstance(valor, list):
+        return [_json_reporte(dato) for dato in valor]
+    if isinstance(valor, Decimal):
+        return str(valor)
+    if isinstance(valor, date | datetime):
+        return valor.isoformat()
+    return valor
+
+
+def _rango_reporte(desde: date | None, hasta: date | None) -> tuple[date, date]:
+    """Por omision, el mes en curso hasta hoy. Un rango de mas de un año se rechaza: el celular no lo necesita y
+    acota el costo de la consulta."""
+    hoy = date.today()
+    hasta = hasta or hoy
+    desde = desde or hasta.replace(day=1)
+    if (hasta - desde).days > 366:
+        raise HTTPException(400, "El rango no puede superar un año")
+    return desde, hasta
+
+
+@app.get("/api/movil/reportes/ventas")
+def reporte_ventas(
+    usuario_id: Annotated[int, Depends(_current_user)],
+    desde: date | None = None,
+    hasta: date | None = None,
+):
+    desde, hasta = _rango_reporte(desde, hasta)
+    with _session() as session:
+        try:
+            return _json_reporte(ReporteVendedorService.ventas(session, usuario_id, desde, hasta))
+        except (PermisoDenegadoError, ValueError) as exc:
+            raise _error(exc) from exc
+
+
+@app.get("/api/movil/reportes/comisiones")
+def reporte_comisiones(
+    usuario_id: Annotated[int, Depends(_current_user)],
+    desde: date | None = None,
+    hasta: date | None = None,
+):
+    desde, hasta = _rango_reporte(desde, hasta)
+    with _session() as session:
+        try:
+            return _json_reporte(ReporteVendedorService.comisiones(session, usuario_id, desde, hasta))
+        except (PermisoDenegadoError, ValueError) as exc:
+            raise _error(exc) from exc
+
+
+@app.exception_handler(LicenciaSoloLecturaError)
+def licencia_solo_lectura(_, exc: LicenciaSoloLecturaError):
+    """Sin licencia vigente la base queda en solo lectura (instalar_gate): el celular puede consultar, pero un pedido
+    o una anulacion se rechazan. Se devuelve el motivo para que el vendedor no vea un 'error interno' sin
+    explicacion."""
+    return JSONResponse(
+        status_code=403,
+        content={"detail": f"El ERP está en modo solo lectura: {exc}. Avise a la oficina."},
+    )
 
 
 @app.exception_handler(Exception)

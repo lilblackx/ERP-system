@@ -45,6 +45,11 @@ _ESPERA = "un registro (stock o pedido)"
 
 _CONDICIONES = ("contado", "credito")
 _TIPOS_VENTA = ("bulto", "unidad")
+# Que precio pide un vendedor en cada linea: uno de los tres de la lista del producto (el servidor lo busca), o uno
+# libre que escribe el. La comision es lo vendido por encima del precio 1 (ComisionService), asi que solo el libre
+# puede generarla; uno por debajo del precio 1 (el 2, el 3 o un libre bajo) pide autorizacion de un supervisor al
+# facturar (VentaService.emitir_factura), y la oficina ve el precio al aprobar el pedido.
+NIVELES_PRECIO = ("precio_1", "precio_2", "precio_3", "libre")
 _ESTADOS = ("ENVIADO", "APROBADO", "RECHAZADO", "FACTURADO", "ANULADO", "VENCIDO")
 
 # Lo que cabe en pedido_detalle.cantidad NUMERIC(12,2) y .precio_unitario NUMERIC(18,2).
@@ -66,8 +71,9 @@ def _a_decimal(valor, campo: str, tope: Decimal) -> Decimal:
 
 def _normalizar_items(items: list[dict], precio_lo_fija_el_servidor: bool = False) -> list[dict]:
     """Valida y normaliza las lineas: cantidad y precio como Decimal > 0, tipo_venta 'bulto' o 'unidad'
-    (por defecto 'unidad', igual que una linea de factura sin tipo). Si el precio lo fija el servidor, el que traiga
-    la linea se descarta sin mirarlo (queda en 0 hasta que `crear_pedido` pone el de lista)."""
+    (por defecto 'unidad', igual que una linea de factura sin tipo). Si el precio lo fija el servidor (un vendedor),
+    cuenta `nivel_precio` (por defecto 'precio_1'): con uno de la lista, el precio que traiga la linea se descarta sin
+    mirarlo (queda en 0 hasta que `crear_pedido` pone el de la lista); con 'libre', se usa el suyo."""
     if not items:
         raise ValueError("El pedido debe tener al menos un item")
     normalizados = []
@@ -77,7 +83,10 @@ def _normalizar_items(items: list[dict], precio_lo_fija_el_servidor: bool = Fals
         cantidad = _a_decimal(item.get("cantidad"), "cantidad", _TOPE_CANTIDAD)
         if cantidad <= 0:
             raise ValueError("Cada item requiere una cantidad mayor a cero")
-        if precio_lo_fija_el_servidor:
+        nivel_precio = item.get("nivel_precio") or "precio_1"
+        if nivel_precio not in NIVELES_PRECIO:
+            raise ValueError("nivel_precio debe ser 'precio_1', 'precio_2', 'precio_3' o 'libre'")
+        if precio_lo_fija_el_servidor and nivel_precio != "libre":
             precio = Decimal("0")
         else:
             precio = _a_decimal(item.get("precio_unitario"), "precio_unitario", _TOPE_PRECIO)
@@ -93,6 +102,7 @@ def _normalizar_items(items: list[dict], precio_lo_fija_el_servidor: bool = Fals
                 "precio_unitario": precio,
                 "tipo_venta": tipo_venta,
                 "descripcion": item.get("descripcion"),
+                "nivel_precio": nivel_precio,
             }
         )
     return normalizados
@@ -159,9 +169,10 @@ class PedidoService:
 
         `items`: [{"id_producto", "cantidad", "precio_unitario", "tipo_venta": "bulto"|"unidad", "descripcion"?}].
         Un usuario vendedor siempre crea el pedido a su nombre (`id_vendedor` se ignora); caja/admin deben indicarlo.
-        El precio de un vendedor lo fija el servidor con el precio de lista (el `precio_unitario` que mande el celular
-        se ignora): uno mayor inflaria la comision (venta - lista) y nadie lo detendria al facturar. Caja/admin si
-        pueden fijarlo, y un descuento sigue pasando por la autorizacion de `emitir_factura`.
+        Un vendedor elige en cada linea `nivel_precio` (ver NIVELES_PRECIO): con 'precio_1', 'precio_2' o 'precio_3'
+        el servidor pone ese precio de la lista y el `precio_unitario` que mande el celular se ignora; con 'libre' se
+        usa el suyo. Caja/admin fijan el precio siempre. Un precio bajo el de lista sigue pasando por la autorizacion
+        de `emitir_factura` al facturar.
         `id_cliente_local` es el identificador que genera la app movil: reenviar el mismo pedido devuelve el que
         ya existe en vez de duplicarlo (el envio se corto despues de llegar al servidor)."""
         require_permiso(session, id_usuario, "pedidos", "crear")
@@ -210,20 +221,23 @@ class PedidoService:
         productos: dict[int, Inventario] = {}
         for id_producto in sorted({linea["id_producto"] for linea in lineas}):
             productos[id_producto] = _bloquear_producto(session, id_producto)
-        precios_lista = {}
+        precios_lista: dict[int, ProductoPrecio] = {}
         if propio is not None:
             precios_lista = {
-                precio.id_producto: precio.precio_venta
+                precio.id_producto: precio
                 for precio in session.query(ProductoPrecio).filter(ProductoPrecio.id_producto.in_(productos)).all()
             }
         for linea in lineas:
             producto = productos[linea["id_producto"]]
-            if propio is not None:
-                if linea["id_producto"] not in precios_lista:
+            if propio is not None and linea["nivel_precio"] != "libre":
+                precio_lista = precios_lista.get(linea["id_producto"])
+                if precio_lista is None:
                     raise ValueError(f"'{producto.nombre_producto}' no tiene precio de venta configurado")
-                linea["precio_unitario"] = _precio_de_lista(
-                    producto, precios_lista[linea["id_producto"]], linea["tipo_venta"]
-                )
+                elegido = getattr(precio_lista, linea["nivel_precio"])
+                if not elegido or to_decimal(elegido) <= 0:
+                    numero = linea["nivel_precio"].removeprefix("precio_")
+                    raise ValueError(f"'{producto.nombre_producto}' no tiene precio {numero} configurado")
+                linea["precio_unitario"] = _precio_de_lista(producto, elegido, linea["tipo_venta"])
             # El trigger de factura_detalle descuenta `cantidad * cantidad_caja` por un bulto: sin cajas
             # configuradas descontaria 0 y el pedido apartaria unidades que la factura nunca bajaria.
             if linea["tipo_venta"] == "bulto" and not producto.cantidad_caja:
@@ -355,6 +369,20 @@ class PedidoService:
         return paginar(consulta, pagina, por_pagina, Pedido.fecha_creacion.desc(), Pedido.id_pedido.desc())
 
     @staticmethod
+    def firma_cambios(session: Session, id_usuario: int | None) -> tuple[int, int, str]:
+        """(cantidad, ultimo id, ultima modificacion) de los pedidos que ve el usuario. Es una sola consulta de
+        agregados, barata de repetir cada pocos segundos: el panel de Pedidos la compara con la anterior y recarga el
+        listado solo si cambio. Un pedido nuevo sube el id y la cantidad; aprobar, rechazar, anular, vencer o
+        facturar fijan fecha_modificacion."""
+        require_permiso(session, id_usuario, "pedidos", "ver")
+        consulta = select(func.count(Pedido.id_pedido), func.max(Pedido.id_pedido), func.max(Pedido.fecha_modificacion))
+        propio = vendedor_propio(session, id_usuario)
+        if propio is not None:
+            consulta = consulta.where(Pedido.id_vendedor == propio)
+        cantidad, ultimo_id, ultima_modificacion = session.execute(consulta).one()
+        return int(cantidad or 0), int(ultimo_id or 0), ultima_modificacion.isoformat() if ultima_modificacion else ""
+
+    @staticmethod
     def obtener_pedido(session: Session, id_pedido: int, id_usuario: int | None) -> Pedido:
         """El pedido con sus lineas. Un vendedor solo puede ver los suyos."""
         require_permiso(session, id_usuario, "pedidos", "ver")
@@ -379,41 +407,59 @@ class PedidoService:
         """El pedido y sus lineas como datos simples (sin objetos ligados a la sesion): sirve para mostrarlo en un
         dialogo o para prellenar la factura sin que la pantalla dependa de que la sesion siga abierta."""
         pedido = PedidoService.obtener_pedido(session, id_pedido, id_usuario)
-        ids = [d.id_producto for d in pedido.detalles]
-        productos = {p.id_producto: p for p in session.query(Inventario).filter(Inventario.id_producto.in_(ids)).all()}
-        lineas = []
-        for d in pedido.detalles:
-            producto = productos.get(d.id_producto)
-            lineas.append(
+        return PedidoService.detalles_de(session, [pedido])[0]
+
+    @staticmethod
+    def detalles_de(session: Session, pedidos: list[Pedido]) -> list[dict]:
+        """Los mismos datos que `detalle_pedido` para varios pedidos YA cargados (con sus lineas, cliente y vendedor,
+        como los trae `listar_pedidos`), con una sola consulta de productos en vez de una por pedido. No comprueba
+        permisos: quien llama debe haber obtenido los pedidos por `listar_pedidos` u `obtener_pedido`."""
+        ids = sorted({d.id_producto for pedido in pedidos for d in pedido.detalles})
+        productos: dict[int, Inventario] = {}
+        # De a 500 ids: SQL Server rechaza una consulta con mas de ~2100 parametros.
+        for inicio in range(0, len(ids), 500):
+            lote = ids[inicio : inicio + 500]
+            for producto in session.query(Inventario).filter(Inventario.id_producto.in_(lote)).all():
+                productos[producto.id_producto] = producto
+
+        resultado = []
+        for pedido in pedidos:
+            lineas = []
+            for d in pedido.detalles:
+                producto = productos.get(d.id_producto)
+                lineas.append(
+                    {
+                        "id_producto": d.id_producto,
+                        "codigo": producto.cod_producto if producto else "",
+                        "nombre": producto.nombre_producto if producto else f"Producto {d.id_producto}",
+                        "descripcion": d.descripcion,
+                        "cantidad": d.cantidad,
+                        "tipo_venta": d.tipo_venta,
+                        "unidades": d.unidades_reservadas,
+                        "precio_unitario": d.precio_unitario,
+                        "subtotal": d.cantidad * d.precio_unitario,
+                    }
+                )
+            resultado.append(
                 {
-                    "id_producto": d.id_producto,
-                    "codigo": producto.cod_producto if producto else "",
-                    "nombre": producto.nombre_producto if producto else f"Producto {d.id_producto}",
-                    "descripcion": d.descripcion,
-                    "cantidad": d.cantidad,
-                    "tipo_venta": d.tipo_venta,
-                    "unidades": d.unidades_reservadas,
-                    "precio_unitario": d.precio_unitario,
-                    "subtotal": d.cantidad * d.precio_unitario,
+                    "id_pedido": pedido.id_pedido,
+                    "numero_pedido": pedido.numero_pedido,
+                    "estado": pedido.estado,
+                    "id_cliente": pedido.id_cliente,
+                    "cliente": pedido.cliente.nombre_razon_social if pedido.cliente else "",
+                    "id_vendedor": pedido.id_vendedor,
+                    "vendedor": pedido.vendedor.nombre_vendedor if pedido.vendedor else "",
+                    "condicion_pago": pedido.condicion_pago,
+                    "observaciones": pedido.observaciones,
+                    "motivo": pedido.motivo,
+                    "fecha_creacion": pedido.fecha_creacion,
+                    "fecha_vencimiento_reserva": pedido.fecha_vencimiento_reserva,
+                    "id_factura": pedido.id_factura,
+                    "total": pedido.total,
+                    "lineas": lineas,
                 }
             )
-        return {
-            "id_pedido": pedido.id_pedido,
-            "numero_pedido": pedido.numero_pedido,
-            "estado": pedido.estado,
-            "id_cliente": pedido.id_cliente,
-            "cliente": pedido.cliente.nombre_razon_social if pedido.cliente else "",
-            "id_vendedor": pedido.id_vendedor,
-            "vendedor": pedido.vendedor.nombre_vendedor if pedido.vendedor else "",
-            "condicion_pago": pedido.condicion_pago,
-            "observaciones": pedido.observaciones,
-            "motivo": pedido.motivo,
-            "fecha_creacion": pedido.fecha_creacion,
-            "fecha_vencimiento_reserva": pedido.fecha_vencimiento_reserva,
-            "id_factura": pedido.id_factura,
-            "total": pedido.total,
-            "lineas": lineas,
-        }
+        return resultado
 
     @staticmethod
     def datos_para_facturar(session: Session, id_pedido: int, id_usuario: int | None) -> dict:

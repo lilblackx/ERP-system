@@ -1,8 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../services/api_client.dart';
 import '../services/session.dart';
+import '../theme.dart';
 
 class RecuperarClaveScreen extends StatefulWidget {
   const RecuperarClaveScreen({super.key, this.usuarioInicial = ''});
@@ -61,7 +62,8 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
     } on ApiException catch (error) {
       setState(() => _error = error.message);
     } catch (_) {
-      setState(() => _error = 'No se pudo enviar el código. Intente nuevamente más tarde.');
+      setState(() => _error =
+          'No se pudo enviar el código. Intente nuevamente más tarde.');
     } finally {
       if (mounted) setState(() => _cargando = false);
     }
@@ -90,13 +92,15 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Clave actualizada. Ya puede iniciar sesión.')),
+        const SnackBar(
+            content: Text('Clave actualizada. Ya puede iniciar sesión.')),
       );
       Navigator.of(context).pop();
     } on ApiException catch (error) {
       setState(() => _error = error.message);
     } catch (_) {
-      setState(() => _error = 'Ocurrió un error inesperado. Intente nuevamente.');
+      setState(
+          () => _error = 'Ocurrió un error inesperado. Intente nuevamente.');
     } finally {
       if (mounted) setState(() => _cargando = false);
     }
@@ -113,10 +117,11 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
               child: Card(
-                elevation: 4,
                 child: Padding(
                   padding: const EdgeInsets.all(24),
-                  child: _paso == 0 ? _buildPasoSolicitud() : _buildPasoVerificacion(),
+                  child: _paso == 0
+                      ? _buildPasoSolicitud()
+                      : _buildPasoVerificacion(),
                 ),
               ),
             ),
@@ -131,7 +136,7 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Icon(Icons.vpn_key_outlined, size: 48, color: Color(0xFF1565C0)),
+        const Icon(Icons.vpn_key_outlined, size: 48, color: NexoColors.primary),
         const SizedBox(height: 12),
         Text(
           'Recuperar clave',
@@ -151,18 +156,21 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
           decoration: const InputDecoration(
             labelText: 'Usuario',
             prefixIcon: Icon(Icons.person_outline),
-            border: OutlineInputBorder(),
           ),
         ),
         if (_error != null) ...[
           const SizedBox(height: 12),
-          Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          Text(_error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error)),
         ],
         const SizedBox(height: 20),
         FilledButton.icon(
           onPressed: _cargando ? null : _enviarCodigo,
           icon: _cargando
-              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2))
               : const Icon(Icons.send_outlined),
           label: Text(_cargando ? 'Enviando...' : 'Enviar código al correo'),
         ),
@@ -175,7 +183,8 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Icon(Icons.mark_email_read_outlined, size: 48, color: Color(0xFF1565C0)),
+        const Icon(Icons.mark_email_read_outlined,
+            size: 48, color: NexoColors.primary),
         const SizedBox(height: 12),
         Text(
           'Ingrese el código',
@@ -195,7 +204,6 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
           decoration: const InputDecoration(
             labelText: 'Código recibido',
             prefixIcon: Icon(Icons.pin_outlined),
-            border: OutlineInputBorder(),
             counterText: '',
           ),
         ),
@@ -211,7 +219,6 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
           decoration: const InputDecoration(
             labelText: 'Clave nueva',
             prefixIcon: Icon(Icons.lock_outline),
-            border: OutlineInputBorder(),
           ),
         ),
         const SizedBox(height: 12),
@@ -223,18 +230,21 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
           decoration: const InputDecoration(
             labelText: 'Confirmar clave',
             prefixIcon: Icon(Icons.lock_outline),
-            border: OutlineInputBorder(),
           ),
         ),
         if (_error != null) ...[
           const SizedBox(height: 12),
-          Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          Text(_error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error)),
         ],
         const SizedBox(height: 20),
         FilledButton.icon(
           onPressed: _cargando ? null : _cambiarClave,
           icon: _cargando
-              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2))
               : const Icon(Icons.check),
           label: Text(_cargando ? 'Verificando...' : 'Cambiar clave'),
         ),

@@ -1,0 +1,17 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Instalar en telefono" type="ShConfigurationType">
+    <option name="SCRIPT_TEXT" value="$adb = &quot;$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe&quot;; $s = &quot;R5GL412S9DV&quot;; &amp; $adb -s $s reverse tcp:8000 tcp:8000; &amp; C:\src\flutter\bin\flutter.bat build apk --debug --dart-define=API_BASE_URL=http://127.0.0.1:8000; if ($LASTEXITCODE -ne 0) { exit 1 }; &amp; $adb -s $s install -r build\app\outputs\flutter-apk\app-debug.apk; if ($LASTEXITCODE -ne 0) { exit 1 }; &amp; $adb -s $s shell monkey -p com.distribuidoradJ.nexoerp_vendedores -c android.intent.category.LAUNCHER 1" />
+    <option name="INDEPENDENT_SCRIPT_PATH" value="true" />
+    <option name="SCRIPT_PATH" value="" />
+    <option name="SCRIPT_OPTIONS" value="" />
+    <option name="INDEPENDENT_SCRIPT_WORKING_DIRECTORY" value="true" />
+    <option name="SCRIPT_WORKING_DIRECTORY" value="$PROJECT_DIR$" />
+    <option name="INDEPENDENT_INTERPRETER_PATH" value="true" />
+    <option name="INTERPRETER_PATH" value="powershell.exe" />
+    <option name="INTERPRETER_OPTIONS" value="" />
+    <option name="EXECUTE_IN_TERMINAL" value="true" />
+    <option name="EXECUTE_SCRIPT_FILE" value="false" />
+    <envs />
+    <method v="2" />
+  </configuration>
+</component>

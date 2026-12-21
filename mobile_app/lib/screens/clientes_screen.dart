@@ -1,7 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../services/session.dart';
+import '../theme.dart';
+import '../widgets/comunes.dart';
 
 class ClientesScreen extends StatefulWidget {
   const ClientesScreen({super.key});
@@ -11,112 +13,75 @@ class ClientesScreen extends StatefulWidget {
 }
 
 class _ClientesScreenState extends State<ClientesScreen> {
-  final _buscarController = TextEditingController();
-  List<dynamic> _items = [];
-  bool _cargando = false;
-  String? _error;
-  int _pagina = 1;
-  int _totalPaginas = 1;
+  String _buscar = '';
 
-  @override
-  void initState() {
-    super.initState();
-    _cargar();
-  }
-
-  @override
-  void dispose() {
-    _buscarController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _cargar({int pagina = 1}) async {
-    setState(() {
-      _cargando = true;
-      _error = null;
-      _pagina = pagina;
-    });
-    try {
-      final data = await context.read<Session>().api.clientes(
-            buscar: _buscarController.text.trim(),
-            pagina: pagina,
-          );
-      setState(() {
-        _items = data['items'] as List<dynamic>? ?? [];
-        _totalPaginas = (data['total_paginas'] as num?)?.toInt() ?? 1;
-      });
-    } catch (error) {
-      setState(() => _error = error.toString());
-    } finally {
-      if (mounted) setState(() => _cargando = false);
-    }
+  void _verCliente(Map<String, dynamic> cliente) {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(cliente['nombre']?.toString() ?? '', style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 12),
+              FilaDato.texto('Código', cliente['codigo'] ?? '-'),
+              FilaDato.texto('Identificación', cliente['identificacion'] ?? '-'),
+              FilaDato.texto('Teléfono', cliente['telefono'] ?? '-'),
+              if (cliente['direccion'] != null) FilaDato.texto('Dirección', cliente['direccion']),
+              if (cliente['limite_credito'] != null) FilaDato.texto('Límite de crédito', dinero(cliente['limite_credito'])),
+              FilaDato.texto(
+                'Crédito',
+                (cliente['condicion_credito'] ?? 0) == 0 ? 'Solo contado' : '${cliente['condicion_credito']} días',
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final api = context.read<Session>().api;
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.all(12),
-          child: TextField(
-            controller: _buscarController,
-            textInputAction: TextInputAction.search,
-            onSubmitted: (_) => _cargar(),
-            decoration: InputDecoration(
-              hintText: 'Buscar cliente...',
-              prefixIcon: const Icon(Icons.search),
-              suffixIcon: IconButton(
-                icon: const Icon(Icons.clear),
-                onPressed: () {
-                  _buscarController.clear();
-                  _cargar();
-                },
-              ),
-              border: const OutlineInputBorder(),
-            ),
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+          child: CampoBusqueda(
+            hint: 'Buscar cliente',
+            onBuscar: (texto) => setState(() => _buscar = texto),
           ),
         ),
         Expanded(
-          child: _cargando
-              ? const Center(child: CircularProgressIndicator())
-              : _error != null
-                  ? Center(child: Text(_error!))
-                  : _items.isEmpty
-                      ? const Center(child: Text('No hay clientes disponibles'))
-                      : ListView.separated(
-                          itemCount: _items.length,
-                          separatorBuilder: (_, __) => const Divider(height: 1),
-                          itemBuilder: (_, index) {
-                            final cliente = _items[index] as Map<String, dynamic>;
-                            return ListTile(
-                              leading: const Icon(Icons.business_outlined),
-                              title: Text(cliente['nombre']?.toString() ?? ''),
-                              subtitle: Text(
-                                '${cliente['identificacion'] ?? ''} · ${cliente['telefono'] ?? 'Sin teléfono'}',
-                              ),
-                              trailing: const Icon(Icons.chevron_right),
-                            );
-                          },
-                        ),
-        ),
-        if (_totalPaginas > 1)
-          Padding(
-            padding: const EdgeInsets.all(8),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                IconButton(
-                  onPressed: _pagina > 1 ? () => _cargar(pagina: _pagina - 1) : null,
-                  icon: const Icon(Icons.chevron_left),
+          child: ListaPaginada(
+            filtro: _buscar,
+            vacio: _buscar.isEmpty ? 'No tiene clientes asignados' : 'Ningún cliente coincide con "$_buscar"',
+            iconoVacio: Icons.people_outline,
+            cargar: (pagina) => api.clientes(buscar: _buscar, pagina: pagina),
+            itemBuilder: (context, cliente) {
+              final nombre = cliente['nombre']?.toString() ?? '';
+              return TarjetaLista(
+                icono: CircleAvatar(
+                  radius: 21,
+                  backgroundColor: NexoColors.blueLight,
+                  child: Text(
+                    nombre.isNotEmpty ? nombre[0].toUpperCase() : '?',
+                    style: const TextStyle(color: NexoColors.primary, fontWeight: FontWeight.w700),
+                  ),
                 ),
-                Text('Página $_pagina de $_totalPaginas'),
-                IconButton(
-                  onPressed: _pagina < _totalPaginas ? () => _cargar(pagina: _pagina + 1) : null,
-                  icon: const Icon(Icons.chevron_right),
+                titulo: nombre,
+                subtitulo: Text(
+                  '${cliente['identificacion'] ?? '-'} · ${cliente['telefono'] ?? 'Sin teléfono'}',
                 ),
-              ],
-            ),
+                trailing: const Icon(Icons.chevron_right, color: NexoColors.textLight),
+                onTap: () => _verCliente(cliente),
+              );
+            },
           ),
+        ),
       ],
     );
   }

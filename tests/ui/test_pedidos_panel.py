@@ -132,6 +132,80 @@ def test_un_vendedor_solo_ve_sus_pedidos_en_el_panel(qtbot, db_session):
     assert panel.tabla.item(0, 3).text() == esc.vendedor.nombre_vendedor
 
 
+# -- En vivo -----------------------------------------------------------------------------------------------------
+
+
+def _panel_en_vivo(qtbot, db, usuario, monkeypatch):
+    """Panel visible con las cargas en el hilo de la interfaz (la sesion de pruebas no se comparte entre hilos) y
+    los Toast registrados en vez de mostrados."""
+    toasts = []
+    monkeypatch.setattr(pp.Toast, "mostrar", staticmethod(lambda parent, titulo, *a, **k: toasts.append(titulo)))
+    panel = _panel(qtbot, db, usuario)
+    original = panel.cargar_async
+
+    def en_el_hilo_de_la_interfaz(*args, **kwargs):
+        kwargs["sincrono"] = True
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(panel, "cargar_async", en_el_hilo_de_la_interfaz)
+    panel.show()
+    qtbot.waitExposed(panel)
+    panel._comprobar_cambios()  # primera lectura de la firma
+    return panel, toasts
+
+
+def test_un_pedido_nuevo_aparece_sin_esperar_el_refresco_de_30_segundos(qtbot, db_session, monkeypatch):
+    esc = _escenario(db_session)
+    _crear(db_session, esc, cantidad=1)
+    panel, toasts = _panel_en_vivo(qtbot, db_session, esc.admin, monkeypatch)
+    assert panel.tabla.rowCount() == 1
+
+    nuevo = _crear(db_session, esc, cantidad=1)  # llega desde el celular
+    panel._comprobar_cambios()
+
+    assert panel.tabla.rowCount() == 2
+    assert int(panel.tabla.item(0, 0).text()) == nuevo.id_pedido
+    assert toasts == ["Nuevo pedido"]
+
+
+def test_un_cambio_de_estado_se_refleja_sin_aviso_de_pedido_nuevo(qtbot, db_session, monkeypatch):
+    esc = _escenario(db_session)
+    pedido = _crear(db_session, esc)
+    panel, toasts = _panel_en_vivo(qtbot, db_session, esc.admin, monkeypatch)
+
+    PedidoService.aprobar_pedido(db_session, pedido.id_pedido, esc.admin.id_usuario)  # otra estacion lo aprueba
+    panel._comprobar_cambios()
+
+    assert panel.tabla.item(0, 0).data(Qt.ItemDataRole.UserRole) == "APROBADO"
+    assert toasts == []
+
+
+def test_sin_cambios_no_se_recarga_el_listado(qtbot, db_session, monkeypatch):
+    esc = _escenario(db_session)
+    _crear(db_session, esc)
+    panel, _ = _panel_en_vivo(qtbot, db_session, esc.admin, monkeypatch)
+    recargas = []
+    monkeypatch.setattr(panel._auto_refresco, "refrescar", lambda: recargas.append(1))
+
+    panel._comprobar_cambios()
+    panel._comprobar_cambios()
+
+    assert recargas == []
+
+
+def test_si_la_firma_falla_no_abre_mensajes_de_error(qtbot, db_session, monkeypatch, avisos):
+    esc = _escenario(db_session)
+    panel, _ = _panel_en_vivo(qtbot, db_session, esc.admin, monkeypatch)
+
+    def sin_conexion(*_a, **_k):
+        raise RuntimeError("Communication link failure")
+
+    monkeypatch.setattr(pp.PedidoService, "firma_cambios", staticmethod(sin_conexion))
+    panel._comprobar_cambios()
+
+    assert avisos == []
+
+
 # -- Revisar: aprobar, rechazar, anular ---------------------------------------------------------------------------
 
 

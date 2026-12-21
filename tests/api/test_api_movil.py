@@ -18,9 +18,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
 from app.api import app as api
-from app.db.models import CodigoVerificacion, Pedido, Permiso
+from app.api import factura_pdf as factura_pdf_api
+from app.db.models import CodigoVerificacion, ComisionFactura, FacturaDetalle, Pedido, Permiso, ProductoPrecio
 from app.services import recuperacion_acceso as ra
 from app.services.auth import MAX_INTENTOS_FALLIDOS, hash_password
+from app.services.licencia import LicenciaSoloLecturaError
 from app.services.pedidos import PedidoService
 from app.services.recuperacion_acceso import MAX_INTENTOS_VERIFICACION
 from app.services.tasas import TasaService
@@ -100,6 +102,7 @@ def _token(usuario, secreto=SECRETO, expira=timedelta(hours=1)):
     claims = {
         "sub": str(usuario.id_usuario),
         "pv": api._huella_de_clave(getattr(usuario, "clave", None)),
+        "sv": getattr(usuario, "sesion_movil", 0),
         "iat": ahora,
         "exp": ahora + expira,
     }
@@ -200,13 +203,14 @@ def test_token_vencido_o_firmado_con_otro_secreto_se_rechaza(http, db_session):
     assert ajeno.status_code == 401
 
 
-@pytest.mark.parametrize("falta", ["exp", "iat", "pv", "sub"])
+@pytest.mark.parametrize("falta", ["exp", "iat", "pv", "sv", "sub"])
 def test_token_al_que_le_falta_un_dato_obligatorio_se_rechaza(http, db_session, falta):
     esc = _escenario(db_session)
     ahora = datetime.now(UTC)
     claims = {
         "sub": str(esc.usuario.id_usuario),
         "pv": api._huella_de_clave(esc.usuario.clave),
+        "sv": esc.usuario.sesion_movil,
         "iat": ahora,
         "exp": ahora + timedelta(hours=1),
     }
@@ -237,6 +241,92 @@ def test_cambiar_la_clave_invalida_los_tokens_ya_emitidos(http, db_session):
     assert (
         http.get("/api/movil/perfil", headers={"Authorization": f"Bearer {nuevo.json()['token']}"}).status_code == 200
     )
+
+
+def _entrar(http, usuario) -> dict:
+    respuesta = http.post("/api/movil/login", json={"usuario": usuario.nombre_usuario, "clave": CLAVE})
+    return {"Authorization": f"Bearer {respuesta.json()['token']}"}
+
+
+def test_cerrar_sesion_invalida_el_token_en_el_servidor(http, db_session):
+    esc = _escenario(db_session)
+    headers = _entrar(http, esc.usuario)
+    assert http.get("/api/movil/perfil", headers=headers).status_code == 200
+
+    cierre = http.post("/api/movil/logout", headers=headers)
+
+    assert cierre.status_code == 204
+    assert http.get("/api/movil/perfil", headers=headers).status_code == 401
+
+
+def test_despues_de_cerrar_sesion_se_puede_volver_a_entrar(http, db_session):
+    esc = _escenario(db_session)
+    viejo = _entrar(http, esc.usuario)
+    http.post("/api/movil/logout", headers=viejo)
+
+    nuevo = _entrar(http, esc.usuario)
+
+    assert http.get("/api/movil/perfil", headers=nuevo).status_code == 200
+    assert http.get("/api/movil/perfil", headers=viejo).status_code == 401
+
+
+def test_cerrar_sesion_tambien_invalida_los_otros_tokens_del_mismo_usuario(http, db_session):
+    esc = _escenario(db_session)
+    telefono = _entrar(http, esc.usuario)
+    otro = _entrar(http, esc.usuario)
+
+    http.post("/api/movil/logout", headers=telefono)
+
+    assert http.get("/api/movil/perfil", headers=otro).status_code == 401
+
+
+def test_cerrar_sesion_no_afecta_a_otro_usuario(http, db_session):
+    esc = _escenario(db_session)
+    otro_vendedor = crear_vendedor(db_session)
+    otro_usuario = _usuario_vendedor(db_session, otro_vendedor)
+    mio = _entrar(http, esc.usuario)
+    ajeno = _entrar(http, otro_usuario)
+
+    http.post("/api/movil/logout", headers=mio)
+
+    assert http.get("/api/movil/perfil", headers=ajeno).status_code == 200
+
+
+def test_cerrar_sesion_con_un_token_ya_invalido_responde_401_y_no_toca_nada(http, db_session):
+    esc = _escenario(db_session)
+    headers = _entrar(http, esc.usuario)
+    http.post("/api/movil/logout", headers=headers)
+    db_session.refresh(esc.usuario)
+    contador = esc.usuario.sesion_movil
+
+    segundo = http.post("/api/movil/logout", headers=headers)
+
+    assert segundo.status_code == 401
+    db_session.refresh(esc.usuario)
+    assert esc.usuario.sesion_movil == contador
+    assert http.post("/api/movil/logout").status_code == 401
+
+
+def test_token_con_la_sesion_de_otro_contador_se_rechaza(http, db_session):
+    esc = _escenario(db_session)
+    viejo = SimpleNamespace(id_usuario=esc.usuario.id_usuario, clave=esc.usuario.clave, sesion_movil=5)
+
+    assert http.get("/api/movil/perfil", headers=_auth(viejo)).status_code == 401
+
+
+def test_token_con_sv_que_no_es_un_numero_se_rechaza(http, db_session):
+    esc = _escenario(db_session)
+    ahora = datetime.now(UTC)
+    claims = {
+        "sub": str(esc.usuario.id_usuario),
+        "pv": api._huella_de_clave(esc.usuario.clave),
+        "sv": [1],
+        "iat": ahora,
+        "exp": ahora + timedelta(hours=1),
+    }
+    token = jwt.encode(claims, SECRETO, algorithm="HS256")
+
+    assert http.get("/api/movil/perfil", headers={"Authorization": f"Bearer {token}"}).status_code == 401
 
 
 def test_token_con_sub_que_no_es_un_numero_se_rechaza(http):
@@ -349,6 +439,22 @@ def test_producto_inexistente_responde_404(http, db_session):
 
 
 # --- pedidos -------------------------------------------------------------------------
+
+
+def test_crear_pedido_sin_licencia_explica_el_solo_lectura(http, db_session, monkeypatch):
+    """Sin licencia la base queda en solo lectura: el celular recibe el motivo, no un 'error interno'."""
+    esc = _escenario(db_session, stock=50)
+
+    def sin_licencia(*_args, **_kwargs):
+        raise LicenciaSoloLecturaError("Esta instalacion no tiene una licencia activada.")
+
+    monkeypatch.setattr(PedidoService, "crear_pedido", sin_licencia)
+
+    r = http.post("/api/movil/pedidos", json=_cuerpo_pedido(esc), headers=_auth(esc.usuario))
+
+    assert r.status_code == 403
+    assert "solo lectura" in r.json()["detail"]
+    assert "licencia" in r.json()["detail"]
 
 
 def test_crear_pedido_responde_201_y_aparta_el_stock(http, db_session):
@@ -565,6 +671,55 @@ def test_un_vendedor_solo_ve_sus_facturas_con_detalle_y_pagos(http, db_session):
     assert abrir_ajena.status_code == 403
 
 
+@pytest.fixture
+def pdf_falso(monkeypatch):
+    """Reemplaza el dibujo con Qt (se prueba aparte, en tests/ui/test_factura_pdf_api.py, donde ya hay una
+    QApplication): aca importa que llegue la factura correcta, con el permiso y el alcance del vendedor."""
+    generadas = []
+
+    def _generar(datos, config_empresa):
+        generadas.append((datos["factura"].id_factura, config_empresa))
+        return b"%PDF-1.4 falso"
+
+    monkeypatch.setattr(factura_pdf_api, "_generar_en_hilo_qt", _generar)
+    return generadas
+
+
+def test_el_vendedor_descarga_el_pdf_de_su_factura(http, db_session, pdf_falso):
+    esc = _escenario(db_session, stock=100)
+    propia = _factura(db_session, esc)
+
+    r = http.get(f"/api/movil/facturas/{propia.id_factura}/pdf", headers=_auth(esc.usuario))
+
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/pdf"
+    assert f'filename="{propia.numero_factura}.pdf"' in r.headers["content-disposition"]
+    assert r.headers["cache-control"] == "no-store"
+    assert r.content == b"%PDF-1.4 falso"
+    assert [id_factura for id_factura, _ in pdf_falso] == [propia.id_factura]
+
+
+def test_el_pdf_de_una_factura_ajena_responde_403_sin_generarlo(http, db_session, pdf_falso):
+    esc = _escenario(db_session, stock=100)
+    otro = crear_vendedor(db_session)
+    ajena = _factura(
+        db_session, esc, vendedor=otro, cliente=crear_cliente(db_session, vendedor_cliente=otro.id_vendedor)
+    )
+
+    r = http.get(f"/api/movil/facturas/{ajena.id_factura}/pdf", headers=_auth(esc.usuario))
+
+    assert r.status_code == 403
+    assert pdf_falso == []
+
+
+def test_el_pdf_exige_sesion(http, db_session, pdf_falso):
+    esc = _escenario(db_session, stock=100)
+    factura = _factura(db_session, esc)
+
+    assert http.get(f"/api/movil/facturas/{factura.id_factura}/pdf").status_code == 401
+    assert pdf_falso == []
+
+
 def test_facturas_sin_permiso_de_ver_ventas_responde_403(http, db_session):
     vendedor = crear_vendedor(db_session)
     usuario = _usuario_vendedor(db_session, vendedor, permisos=(("pedidos", "ver"),))
@@ -739,6 +894,55 @@ def test_un_producto_sin_precio_de_lista_no_se_puede_pedir(http, db_session):
     assert db_session.query(Pedido).count() == 0
 
 
+def test_el_vendedor_elige_el_precio_2_de_la_lista(http, db_session):
+    esc = _escenario(db_session, precio="20.00")
+    precio = db_session.query(ProductoPrecio).filter_by(id_producto=esc.producto.id_producto).one()
+    precio.precio_2 = Decimal("18.00")
+    db_session.commit()
+    cuerpo = _cuerpo_pedido(esc, cantidad=2, precio="99.00")
+    cuerpo["items"][0]["nivel_precio"] = "precio_2"
+
+    r = http.post("/api/movil/pedidos", json=cuerpo, headers=_auth(esc.usuario))
+
+    assert r.status_code == 201
+    assert Decimal(r.json()["lineas"][0]["precio_unitario"]) == Decimal("18.00")
+
+
+def test_un_precio_libre_sobre_la_lista_genera_comision_al_facturar(http, db_session):
+    esc = _escenario(db_session, precio="20.00")
+    cuerpo = _cuerpo_pedido(esc, cantidad=2, precio="23.50")
+    cuerpo["items"][0]["nivel_precio"] = "libre"
+
+    r = http.post("/api/movil/pedidos", json=cuerpo, headers=_auth(esc.usuario))
+    assert r.status_code == 201
+    assert Decimal(r.json()["lineas"][0]["precio_unitario"]) == Decimal("23.50")
+    id_pedido = r.json()["id"]
+    PedidoService.aprobar_pedido(db_session, id_pedido, esc.admin.id_usuario)
+    factura = PedidoService.convertir_a_factura(
+        db_session, id_pedido, esc.admin.id_usuario, pagos=pago_contado(db_session)
+    )
+
+    comision = (
+        db_session.query(ComisionFactura)
+        .join(FacturaDetalle, FacturaDetalle.id_factura_detalle == ComisionFactura.id_factura_detalle)
+        .filter(FacturaDetalle.id_factura == factura.id_factura)
+        .one()
+    )
+    assert comision.monto_comision == Decimal("7.00")
+
+
+def test_un_precio_libre_sin_monto_responde_422(http, db_session):
+    esc = _escenario(db_session)
+    cuerpo = _cuerpo_pedido(esc)
+    cuerpo["items"][0]["nivel_precio"] = "libre"
+    del cuerpo["items"][0]["precio_unitario"]
+
+    r = http.post("/api/movil/pedidos", json=cuerpo, headers=_auth(esc.usuario))
+
+    assert r.status_code == 422
+    assert db_session.query(Pedido).count() == 0
+
+
 def test_caja_o_admin_si_pueden_fijar_el_precio_de_un_pedido(db_session):
     esc = _escenario(db_session, precio="20.00")
 
@@ -884,3 +1088,136 @@ def test_tasa_sin_permiso_responde_403(http, db_session):
     TasaService.registrar_tasa(db_session, tasa_bcv=Decimal("41.25"), creado_por=esc.admin.id_usuario)
 
     assert http.get("/api/movil/tasa", headers=_auth(esc.usuario)).status_code == 403
+
+
+# --- reportes del vendedor ----------------------------------------------------------
+
+PERMISOS_REPORTES = PERMISOS_VENDEDOR + (("reportes_ventas", "ver"), ("reportes_comisiones", "ver"))
+
+
+def _vendedor_con_reportes(db, esc):
+    return _usuario_vendedor(db, esc.vendedor, permisos=PERMISOS_REPORTES, nombre_usuario="vendreportes")
+
+
+def _venta(db, esc, precio, cantidad=2, vendedor=None, cliente=None):
+    """Factura de contado a `precio` por caja; sobre el precio de lista (20.00) genera comision 'liberada'."""
+    return VentaService.emitir_factura(
+        db,
+        id_cliente=(cliente or esc.cliente).id_cliente,
+        id_usuario=esc.admin.id_usuario,
+        id_vendedor=(vendedor or esc.vendedor).id_vendedor,
+        condicion_pago="contado",
+        pagos=pago_contado(db),
+        items=[
+            {
+                "id_producto": esc.producto.id_producto,
+                "cantidad": cantidad,
+                "precio_unitario": precio,
+                "tipo_venta": "bulto",
+            }
+        ],
+    )
+
+
+def test_reporte_de_ventas_suma_solo_las_facturas_del_vendedor(http, db_session):
+    esc = _escenario(db_session, stock=100)
+    usuario = _vendedor_con_reportes(db_session, esc)
+    otro = crear_vendedor(db_session)
+    otro_cliente = crear_cliente(db_session, vendedor_cliente=otro.id_vendedor)
+    _venta(db_session, esc, "20.00", cantidad=2)
+    _venta(db_session, esc, "20.00", cantidad=3)
+    _venta(db_session, esc, "20.00", cantidad=10, vendedor=otro, cliente=otro_cliente)
+
+    r = http.get("/api/movil/reportes/ventas", headers=_auth(usuario))
+
+    assert r.status_code == 200
+    cuerpo = r.json()
+    assert cuerpo["facturas"] == 2
+    assert Decimal(cuerpo["total"]) == Decimal("100.00")
+    assert Decimal(cuerpo["contado"]) == Decimal("100.00")
+    assert Decimal(cuerpo["credito"]) == Decimal("0")
+    assert Decimal(cuerpo["ticket_promedio"]) == Decimal("50.00")
+    assert cuerpo["agrupacion"] == "dia"
+    assert sum(Decimal(fila["total"]) for fila in cuerpo["serie"]) == Decimal("100.00")
+    assert [fila["cliente"] for fila in cuerpo["clientes"]] == [esc.cliente.nombre_razon_social]
+    assert Decimal(cuerpo["productos"][0]["total"]) == Decimal("100.00")
+
+
+def test_reporte_de_ventas_por_mes_en_un_rango_largo(http, db_session):
+    esc = _escenario(db_session)
+    usuario = _vendedor_con_reportes(db_session, esc)
+    hoy = datetime.now().date()
+
+    r = http.get(
+        "/api/movil/reportes/ventas",
+        params={"desde": (hoy - timedelta(days=200)).isoformat(), "hasta": hoy.isoformat()},
+        headers=_auth(usuario),
+    )
+
+    assert r.status_code == 200
+    assert r.json()["agrupacion"] == "mes"
+    assert r.json()["facturas"] == 0
+
+
+def test_reportes_rechazan_rangos_invalidos(http, db_session):
+    esc = _escenario(db_session)
+    headers = _auth(_vendedor_con_reportes(db_session, esc))
+
+    invertido = http.get(
+        "/api/movil/reportes/ventas", params={"desde": "2026-05-10", "hasta": "2026-05-01"}, headers=headers
+    )
+    muy_largo = http.get(
+        "/api/movil/reportes/comisiones", params={"desde": "2024-01-01", "hasta": "2026-01-01"}, headers=headers
+    )
+
+    assert invertido.status_code == 400
+    assert muy_largo.status_code == 400
+
+
+def test_reportes_exigen_su_permiso(http, db_session):
+    esc = _escenario(db_session)
+
+    assert http.get("/api/movil/reportes/ventas", headers=_auth(esc.usuario)).status_code == 403
+    assert http.get("/api/movil/reportes/comisiones", headers=_auth(esc.usuario)).status_code == 403
+
+
+def test_reportes_de_un_usuario_sin_vendedor_responden_400(http, db_session):
+    esc = _escenario(db_session)
+
+    r = http.get("/api/movil/reportes/comisiones", headers=_auth(esc.admin))
+
+    assert r.status_code == 400
+    assert "vendedor" in r.json()["detail"]
+
+
+def test_reporte_de_comisiones_por_estado_y_saldo(http, db_session):
+    esc = _escenario(db_session, stock=100)
+    usuario = _vendedor_con_reportes(db_session, esc)
+    otro = crear_vendedor(db_session)
+    otro_cliente = crear_cliente(db_session, vendedor_cliente=otro.id_vendedor)
+    liberada = _venta(db_session, esc, "26.00", cantidad=2)  # 2 cajas x 6.00 sobre lista
+    pagada = _venta(db_session, esc, "25.00", cantidad=1)
+    _venta(db_session, esc, "30.00", cantidad=5, vendedor=otro, cliente=otro_cliente)
+    _venta(db_session, esc, "20.00", cantidad=1)  # a precio de lista: sin comision
+    comision_pagada = (
+        db_session.query(ComisionFactura)
+        .join(FacturaDetalle, FacturaDetalle.id_factura_detalle == ComisionFactura.id_factura_detalle)
+        .filter(FacturaDetalle.id_factura == pagada.id_factura)
+        .one()
+    )
+    comision_pagada.estado_pago = "pagada"
+    db_session.commit()
+
+    r = http.get("/api/movil/reportes/comisiones", headers=_auth(usuario))
+
+    assert r.status_code == 200
+    cuerpo = r.json()
+    assert Decimal(cuerpo["liberada"]) == Decimal("12.00")
+    assert Decimal(cuerpo["pagada"]) == Decimal("5.00")
+    assert Decimal(cuerpo["pendiente"]) == Decimal("0")
+    assert Decimal(cuerpo["total"]) == Decimal("17.00")
+    assert Decimal(cuerpo["saldo_por_cobrar"]) == Decimal("12.00")
+    assert {(f["id_factura"], f["estado"]) for f in cuerpo["facturas"]} == {
+        (liberada.id_factura, "liberada"),
+        (pagada.id_factura, "pagada"),
+    }

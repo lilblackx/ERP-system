@@ -34,6 +34,31 @@ void main() {
     });
   });
 
+  group('precioDeNivel', () {
+    final conNiveles = {'precio_1': '24.00', 'precio_2': '21.60', 'precio_3': null, 'unidades_por_caja': '12'};
+
+    test('usa el precio del nivel, por caja o por unidad', () {
+      expect(precioDeNivel(conNiveles, 'precio_2', 'bulto'), 21.6);
+      expect(precioDeNivel(conNiveles, 'precio_2', 'unidad'), 1.8);
+    });
+
+    test('un nivel sin precio es null', () {
+      expect(precioDeNivel(conNiveles, 'precio_3', 'bulto'), isNull);
+    });
+  });
+
+  group('comisionEstimada', () {
+    test('es lo vendido por encima del precio 1', () {
+      expect(comisionEstimada(producto(), 'bulto', 26.5, 2), 5.0);
+      expect(comisionEstimada(producto(), 'unidad', 2.5, 10), 5.0);
+    });
+
+    test('es cero al precio 1 o por debajo', () {
+      expect(comisionEstimada(producto(), 'bulto', 24, 3), 0);
+      expect(comisionEstimada(producto(), 'bulto', 20, 3), 0);
+    });
+  });
+
   group('unidadesPorCaja', () {
     test('es null si no hay caja configurada', () {
       expect(unidadesPorCaja(producto(cajas: null)), isNull);

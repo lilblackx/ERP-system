@@ -7,9 +7,13 @@ environment:
   sdk: '>=3.4.0 <4.0.0'
 
 dependencies:
+  file_picker: ^13.5.0
   flutter:
     sdk: flutter
+  flutter_secure_storage: ^11.2.0
   http: ^1.2.2
+  material_ui: ^1.13.0
+  printing: ^5.15.1
   provider: ^6.1.2
   shared_preferences: ^2.3.2
   uuid: ^4.5.1
@@ -21,3 +25,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/logo.png

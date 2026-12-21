@@ -47,6 +47,8 @@ class Usuario(Base):
     intentos_fallidos: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     # NULL = no bloqueado; solo un codigo (o un ADMIN) lo limpia, no expira solo.
     bloqueado_desde: Mapped[datetime.datetime | None] = mapped_column(DateTime)
+    # App movil (migrations/0101): se suma 1 al cerrar sesion y los tokens emitidos antes dejan de servir.
+    sesion_movil: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
 
     rol = relationship("Rol")
 

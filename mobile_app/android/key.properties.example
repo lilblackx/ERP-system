@@ -1,0 +1,12 @@
+# Copie este archivo como android/key.properties y complete los valores. key.properties NO se sube a git.
+#
+# Para crear el keystore (una sola vez; guarde el .jks y las claves en un lugar seguro con copia de respaldo:
+# si se pierde, no se pueden publicar actualizaciones de la app):
+#
+#   keytool -genkey -v -keystore D:\llaves\nexoerp-vendedores.jks -keyalg RSA -keysize 2048 -validity 10000 -alias nexoerp
+#
+storePassword=<clave del keystore>
+keyPassword=<clave de la llave>
+keyAlias=nexoerp
+# Ruta absoluta, o relativa a la carpeta android/
+storeFile=D:/llaves/nexoerp-vendedores.jks

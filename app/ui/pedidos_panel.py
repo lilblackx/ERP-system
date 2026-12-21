@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QDialog,
     QHBoxLayout,
@@ -58,6 +59,7 @@ from app.ui.styles import (
     dar_ancho_a_texto,
     estilizar_tarjeta,
 )
+from app.ui.toast import Toast
 from app.ui.toolbar_popups import BotonFiltros
 from app.utils.caja_local import cajas_de_esta_estacion
 
@@ -67,6 +69,7 @@ COLS_VISIBLES = ["ID", "N° PEDIDO", "CLIENTE", "VENDEDOR", "FECHA", "CONDICIÓN
 COL_ID_INTERNO = 0  # oculto; lleva el estado del pedido en Qt.UserRole
 COL_ESTADO = 8
 POR_PAGINA = 20
+INTERVALO_EN_VIVO_MS = 3_000  # cada cuanto se pregunta si cambio algo (una consulta de agregados, no el listado)
 
 ESTADOS_FILTRO = [
     ("Todos los estados", None),
@@ -82,6 +85,17 @@ ESTADOS_FILTRO = [
 def _tarea_listar_pedidos(session, **filtros):
     """Corre en un hilo aparte (ver carga_asincrona.py): solo consulta, sin tocar widgets."""
     return PedidoService.listar_pedidos(session, **filtros)
+
+
+def _tarea_firma_pedidos(session, id_usuario: int | None):
+    """Firma de cambios de la tabla de pedidos (ver PedidoService.firma_cambios). Un fallo devuelve None en vez de
+    subir: esta consulta corre cada pocos segundos y un corte de red no debe apilar mensajes de error; el listado
+    sigue con su propio refresco de 30 s, que si avisa."""
+    try:
+        return PedidoService.firma_cambios(session, id_usuario)
+    except Exception:
+        logger.debug("No se pudo leer la firma de pedidos", exc_info=True)
+        return None
 
 
 def _tarea_detalle_pedido(session, id_pedido: int, id_usuario: int | None) -> dict:
@@ -106,6 +120,12 @@ class PedidosPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWidget)
         self._auto_refresco = AutoRefresco(
             self, self._refresco_periodico, lambda: self.tabla, COL_ID_INTERNO, asincrono=True
         )
+        # En vivo: cada pocos segundos una consulta de agregados (barata) dice si algo cambio; solo entonces se
+        # recarga el listado. Un pedido que llega del celular aparece casi enseguida, sin esperar los 30 s.
+        self._firma: tuple[int, int, str] | None = None
+        self._timer_en_vivo = QTimer(self)
+        self._timer_en_vivo.timeout.connect(self._comprobar_cambios)
+        self._timer_en_vivo.start(INTERVALO_EN_VIVO_MS)
 
     def showEvent(self, event: QShowEvent) -> None:
         # MainWindow cachea el panel: sin esto, volver al modulo mostraria el listado viejo.
@@ -114,6 +134,35 @@ class PedidosPanel(CargaAsincronaMixin, MixinPermisos, MixinPaginacion, QWidget)
 
     def _refresco_periodico(self, al_terminar: Callable[[], None]) -> None:
         self.cargar_pedidos(silencioso=True, al_terminar=al_terminar)
+
+    def _hay_dialogo_abierto(self) -> bool:
+        return QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None
+
+    def _comprobar_cambios(self) -> None:
+        if not self.isVisible() or self._hay_dialogo_abierto():
+            return
+        self.cargar_async(
+            "firma",
+            _tarea_firma_pedidos,
+            self._recibir_firma,
+            texto_error="No se pudo comprobar si hay pedidos nuevos.",
+            silencioso=True,
+            id_usuario=self.usuario.id_usuario,
+        )
+
+    def _recibir_firma(self, firma: tuple[int, int, str] | None) -> None:
+        if firma is None or firma == self._firma:
+            return
+        anterior, self._firma = self._firma, firma
+        if anterior is None:
+            return  # primera lectura: el listado ya se cargo al abrir el panel
+        if self._hay_dialogo_abierto():
+            self._firma = anterior  # se vuelve a intentar en la proxima vuelta, cuando se cierre el dialogo
+            return
+        nuevos = firma[1] > anterior[1]
+        self._auto_refresco.refrescar()
+        if nuevos:
+            Toast.mostrar(self, "Nuevo pedido", "Llegó un pedido desde la app de vendedores.")
 
     def _cargar_vendedores(self) -> None:
         self.cargar_async(

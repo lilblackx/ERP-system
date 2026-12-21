@@ -35,6 +35,9 @@ from tests.factories import crear_producto, crear_proveedor, crear_usuario_admin
 
 MIG_DB_NAME = f"{TEST_DB_NAME}_mig2"
 PRIMERA_NUEVA = "0085_estado_recepcion_segun_facturado.sql"
+# Posteriores que la base de partida necesita igual: el modelo Usuario actual ya pide `sesion_movil` (0101) y sin esa
+# columna no se pueden crear los datos de prueba. No toca nada de lo que ajustan las 0085-0088.
+NECESARIAS_PARA_EL_MODELO = {"0101_sesion_movil_usuarios.sql"}
 
 
 def _db_en_master(sql: str) -> None:
@@ -66,7 +69,7 @@ def engine_pre_0085(tmp_path_factory):
 
     previas = tmp_path_factory.mktemp("migraciones_previas_0085")
     for archivo in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        if archivo.name < PRIMERA_NUEVA:
+        if archivo.name < PRIMERA_NUEVA or archivo.name in NECESARIAS_PARA_EL_MODELO:
             shutil.copy(archivo, previas / archivo.name)
 
     engine = create_engine("mssql+pyodbc:///?odbc_connect=" + urllib.parse.quote_plus(_odbc_connect_str(MIG_DB_NAME)))
