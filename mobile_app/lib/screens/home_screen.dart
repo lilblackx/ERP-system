@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -18,7 +20,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static const _titulos = ['Pedidos', 'Clientes', 'Inventario', 'Facturas', 'Reportes'];
 
   int _index = 0;
@@ -28,9 +30,46 @@ class _HomeScreenState extends State<HomeScreen> {
   final Set<int> _visitadas = {0};
   final _pedidosKey = GlobalKey<PedidosScreenState>();
 
-  Future<void> _nuevoPedido() async {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _ponerseAlDia());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _ponerseAlDia();
+  }
+
+  /// Al abrir o volver a la app: envia lo que quedo sin senal y refresca la copia del catalogo.
+  Future<void> _ponerseAlDia() async {
+    if (!mounted) return;
+    final session = context.read<Session>();
+    await session.pendientes.cargar();
+    await _enviarPendientes();
+    if (session.isAuthenticated) unawaited(session.catalogo.sincronizar());
+  }
+
+  Future<void> _enviarPendientes() async {
+    if (!mounted) return;
+    final enviados = await context.read<Session>().pendientes.enviar();
+    if (!mounted || enviados == 0) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(enviados == 1 ? 'Se envió un pedido pendiente' : 'Se enviaron $enviados pedidos pendientes')),
+    );
+    unawaited(_pedidosKey.currentState?.recargar());
+  }
+
+  Future<void> _nuevoPedido({Map<String, dynamic>? cliente, Map<String, dynamic>? repetir}) async {
     final creado = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => const NuevoPedidoScreen()),
+      MaterialPageRoute(builder: (_) => NuevoPedidoScreen(cliente: cliente, repetir: repetir)),
     );
     if (creado == true) {
       setState(() {
@@ -69,8 +108,12 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _pestana(int index) {
     if (!_visitadas.contains(index)) return const SizedBox.shrink();
     return switch (index) {
-      0 => PedidosScreen(key: _pedidosKey),
-      1 => const ClientesScreen(),
+      0 => PedidosScreen(
+          key: _pedidosKey,
+          onRepetir: (pedido) => _nuevoPedido(repetir: pedido),
+          onEnviarPendientes: _enviarPendientes,
+        ),
+      1 => ClientesScreen(onNuevoPedido: (cliente) => _nuevoPedido(cliente: cliente)),
       2 => const InventarioScreen(),
       3 => const FacturasScreen(),
       _ => const ReportesScreen(),
@@ -136,9 +179,29 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(width: 4),
         ],
       ),
-      body: IndexedStack(
-        index: _index,
-        children: List.generate(_titulos.length, _pestana),
+      body: Column(
+        children: [
+          ValueListenableBuilder<bool>(
+            valueListenable: session.catalogo.sinConexion,
+            builder: (context, sinConexion, _) => sinConexion
+                ? Container(
+                    width: double.infinity,
+                    color: NexoColors.warningBg,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                    child: const Text(
+                      'Sin conexión: se muestra la última copia guardada',
+                      style: TextStyle(color: NexoColors.warning, fontSize: 13),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+          Expanded(
+            child: IndexedStack(
+              index: _index,
+              children: List.generate(_titulos.length, _pestana),
+            ),
+          ),
+        ],
       ),
       bottomNavigationBar: DecoratedBox(
         decoration: const BoxDecoration(border: Border(top: BorderSide(color: NexoColors.borderSoft))),
@@ -179,7 +242,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       floatingActionButton: _index == 0
           ? FloatingActionButton.extended(
-              onPressed: _nuevoPedido,
+              onPressed: () => _nuevoPedido(),
               icon: const Icon(Icons.add_shopping_cart),
               label: const Text('Nuevo pedido'),
             )

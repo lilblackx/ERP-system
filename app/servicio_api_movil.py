@@ -2,7 +2,8 @@
 Servicio de Windows del SERVIDOR que corre la API de la app movil de vendedores (app/api).
 
 La API escucha solo en 127.0.0.1 (ver app/api/servidor.py): el HTTPS lo pone Tailscale Serve u otro proxy del mismo
-equipo. Si el servicio se cae, Windows lo reinicia.
+equipo. Si el servicio se cae, Windows lo reinicia. Si arranca antes de que SQL Server pueda abrir la base (lo
+normal al encender el servidor), espera y reintenta.
 
 Uso (en una consola de PowerShell **como Administrador**, desde la carpeta del proyecto):
 
@@ -28,6 +29,7 @@ if not getattr(sys, "frozen", False) and str(RAIZ_PROYECTO) not in sys.path:
     sys.path.insert(0, str(RAIZ_PROYECTO))
 
 from app.rutas import DIR_DATOS  # noqa: E402
+from app.services.db_utils import es_base_no_disponible, resumen_error_bd  # noqa: E402
 
 logger = logging.getLogger("servicio_api_movil")
 
@@ -35,9 +37,54 @@ NOMBRE_SERVICIO = "NexoERPApiMovil"
 NOMBRE_VISIBLE = "Nexo ERP - API movil"
 DESCRIPCION = "Sirve la API de la app movil de vendedores de Nexo ERP (solo en este equipo, detras de HTTPS)."
 
+REINTENTO_BASE_SEG = 15
+_AVISOS_CADA = 20  # con la base caida, un aviso cada 5 minutos y no uno por intento
+
+
+def correr_api(detener: threading.Event) -> bool:
+    """Prepara y sirve la API hasta que se active `detener`. True si termino porque se lo pidieron; False si no
+    puede servir (configuracion mala, puerto ocupado, servidor caido): quien llama debe salir con error para que
+    Windows reinicie el servicio. La base sin responder no es un fallo: se espera."""
+    try:
+        from app.api.servidor import crear_servidor, preparar
+
+        intento = 0
+        while not detener.is_set():
+            try:
+                preparar()
+                break
+            except Exception as exc:
+                if not es_base_no_disponible(exc):
+                    raise
+                if intento % _AVISOS_CADA == 0:
+                    logger.warning("La base de datos no responde todavia; se reintenta. %s", resumen_error_bd(exc))
+                intento += 1
+                detener.wait(REINTENTO_BASE_SEG)
+        if detener.is_set():
+            return True
+
+        servidor = crear_servidor()
+    except Exception:
+        logger.exception("No se pudo iniciar la API movil")
+        return False
+
+    # uvicorn corre en otro hilo: si no puede abrir el puerto ese hilo termina solo, sin avisar a nadie, y el
+    # servicio quedaria "en ejecucion" sin atender. Por eso se vigila.
+    hilo = threading.Thread(target=servidor.run, name="uvicorn", daemon=True)
+    hilo.start()
+    logger.info("Servicio de la API movil iniciado")
+    while not detener.wait(1):
+        if not hilo.is_alive():
+            logger.error("El servidor de la API movil se detuvo solo (revise si el puerto esta ocupado)")
+            return False
+    servidor.should_exit = True
+    hilo.join(timeout=15)
+    logger.info("Servicio de la API movil detenido")
+    return True
+
+
 try:
     import servicemanager
-    import win32event
     import win32service
     import win32serviceutil
 
@@ -54,14 +101,11 @@ if _HAY_PYWIN32:
 
         def __init__(self, args):
             super().__init__(args)
-            self._detener = win32event.CreateEvent(None, 0, 0, None)
-            self._servidor = None
+            self._detener = threading.Event()
 
         def SvcStop(self):
             self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
-            if self._servidor is not None:
-                self._servidor.should_exit = True
-            win32event.SetEvent(self._detener)
+            self._detener.set()
 
         def SvcDoRun(self):
             # El SCM arranca los servicios con cwd=System32: se pasa a la carpeta de datos de la app.
@@ -72,25 +116,12 @@ if _HAY_PYWIN32:
             servicemanager.LogMsg(
                 servicemanager.EVENTLOG_INFORMATION_TYPE, servicemanager.PYS_SERVICE_STARTED, (self._svc_name_, "")
             )
-            try:
-                from app.api.servidor import crear_servidor, preparar
-
-                preparar()
-                self._servidor = crear_servidor()
-            except Exception:
-                # Sin esto el servicio "arranca" y no sirve nada: queda en el registro y en el Visor de eventos.
-                logger.exception("No se pudo iniciar la API movil")
-                servicemanager.LogErrorMsg("No se pudo iniciar la API movil: revise los logs de la aplicacion")
-                return
-            # uvicorn instala manejadores de senales solo en el hilo principal: se desactivan para correr en un hilo
-            # y el servicio lo detiene con should_exit.
-            self._servidor.install_signal_handlers = lambda: None
-            hilo = threading.Thread(target=self._servidor.run, name="uvicorn", daemon=True)
-            hilo.start()
-            logger.info("Servicio de la API movil iniciado")
-            win32event.WaitForSingleObject(self._detener, win32event.INFINITE)
-            hilo.join(timeout=15)
-            logger.info("Servicio de la API movil detenido")
+            if not correr_api(self._detener):
+                servicemanager.LogErrorMsg("La API movil se detuvo por un error: revise los logs de la aplicacion")
+                # Salir sin reportar SERVICE_STOPPED es lo que Windows toma como fallo: aplica `sc failure`
+                # (reinicia el servicio). Volver con normalidad lo dejaria detenido.
+                logging.shutdown()
+                os._exit(1)
 
 
 def _requiere_pywin32() -> None:

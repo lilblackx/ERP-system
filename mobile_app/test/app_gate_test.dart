@@ -31,7 +31,7 @@ Future<Session> _abrirConPantallaApilada(WidgetTester tester, {int? estadoDeClie
       httpClient: MockClient((peticion) async {
         final ruta = peticion.url.path;
         if (ruta == '/api/movil/perfil') return _json(_perfil);
-        if (ruta == '/api/movil/clientes' && estadoDeClientes != null) {
+        if (ruta == '/api/movil/facturas' && estadoDeClientes != null) {
           return _json({'detail': 'Sesión inválida o expirada'}, estadoDeClientes);
         }
         if (peticion.method == 'POST') return http.Response('', 204);
@@ -39,6 +39,7 @@ Future<Session> _abrirConPantallaApilada(WidgetTester tester, {int? estadoDeClie
       }),
       almacen: AlmacenMemoria('token'),
     ),
+    almacen: AlmacenLocalMemoria(),
   );
   await session.initialize();
   await tester.pumpWidget(
@@ -67,7 +68,7 @@ void main() {
   testWidgets('si el token vence con una pantalla abierta encima, vuelve al login y la descarta', (tester) async {
     final session = await _abrirConPantallaApilada(tester, estadoDeClientes: 401);
 
-    await expectLater(session.api.clientes(), throwsA(isA<ApiException>()));
+    await expectLater(session.api.facturas(), throwsA(isA<ApiException>()));
     await tester.pumpAndSettle();
 
     expect(find.text('Pantalla apilada'), findsNothing);

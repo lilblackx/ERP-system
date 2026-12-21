@@ -18,7 +18,7 @@ class _InventarioScreenState extends State<InventarioScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final api = context.read<Session>().api;
+    final catalogo = context.read<Session>().catalogo;
     return Column(
       children: [
         Padding(
@@ -33,7 +33,7 @@ class _InventarioScreenState extends State<InventarioScreen> {
             filtro: _buscar,
             vacio: _buscar.isEmpty ? 'No hay productos' : 'Ningún producto coincide con "$_buscar"',
             iconoVacio: Icons.inventory_2_outlined,
-            cargar: (pagina) => api.inventario(buscar: _buscar, pagina: pagina),
+            cargar: (pagina) => catalogo.inventario(buscar: _buscar, pagina: pagina),
             itemBuilder: (context, producto) {
               final disponible = numero(producto['disponible_unidades']) ?? 0;
               final sinStock = disponible <= 0;

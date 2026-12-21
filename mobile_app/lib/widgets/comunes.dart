@@ -13,6 +13,9 @@ String dinero(Object? valor) {
   return '${n < 0 ? '-' : ''}\$$entero.${partes[1]}';
 }
 
+/// Bolivares con el mismo formato: 1234.5 -> "Bs 1,234.50".
+String bolivares(Object? valor) => 'Bs ${dinero(valor).replaceFirst(r'$', '')}';
+
 /// Cantidad sin decimales sobrantes: 12.00 -> "12", 2.50 -> "2.5".
 String cantidad(Object? valor) {
   final n = numero(valor) ?? 0;

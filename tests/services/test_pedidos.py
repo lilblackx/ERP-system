@@ -13,7 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import FacturaVenta, Pedido, Permiso, ProductoPrecio
-from app.services.pedidos import PedidoService
+from app.services.pedidos import PedidoService, PedidoYaEnviadoError
 from app.services.permisos import PermisoDenegadoError
 from app.services.reservas_stock import reservado_por_producto
 from app.services.ventas import VentaService
@@ -151,6 +151,29 @@ def test_reenviar_el_mismo_pedido_devuelve_el_existente_sin_apartar_dos_veces(db
     assert segundo.id_pedido == primero.id_pedido
     assert db_session.query(Pedido).count() == 1
     assert _reservado(db_session, esc) == Decimal("5.00")
+
+
+def test_reenviar_con_cambios_avisa_y_no_toca_el_pedido_que_ya_llego(db_session):
+    esc = _escenario(db_session, stock=50)
+    primero = _crear(db_session, esc, cantidad=5, id_cliente_local="movil-abc-2")
+
+    with pytest.raises(PedidoYaEnviadoError, match="los cambios no se guardaron"):
+        _crear(db_session, esc, cantidad=8, id_cliente_local="movil-abc-2")
+
+    assert db_session.query(Pedido).count() == 1
+    assert _reservado(db_session, esc) == Decimal("5.00")
+    assert db_session.get(Pedido, primero.id_pedido).estado == "ENVIADO"
+
+
+def test_reenviar_un_pedido_ya_anulado_no_responde_que_se_envio(db_session):
+    esc = _escenario(db_session, stock=50)
+    pedido = _crear(db_session, esc, cantidad=5, id_cliente_local="movil-abc-3")
+    PedidoService.anular_pedido(db_session, pedido.id_pedido, esc.usuario.id_usuario)
+
+    with pytest.raises(PedidoYaEnviadoError, match="ANULADO"):
+        _crear(db_session, esc, cantidad=5, id_cliente_local="movil-abc-3")
+
+    assert db_session.query(Pedido).count() == 1
 
 
 def test_un_credito_exige_que_el_cliente_tenga_dias_de_credito(db_session):

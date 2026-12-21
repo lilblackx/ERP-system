@@ -145,6 +145,68 @@ def _bloquear_pedido(session: Session, id_pedido: int) -> Pedido:
     return pedido
 
 
+class PedidoYaEnviadoError(ValueError):
+    """El `id_cliente_local` ya tiene un pedido y lo que se envia ahora no es ese pedido (el vendedor lo cambio
+    despues de un envio que si llego, o el pedido ya no esta vigente). Nada de lo nuevo se guardo."""
+
+
+def _firma_de_linea(id_producto, cantidad, tipo_venta, precio, descripcion) -> tuple:
+    centavo = Decimal("0.01")
+    return (
+        int(id_producto),
+        Decimal(cantidad).quantize(centavo, rounding=ROUND_HALF_UP),
+        tipo_venta,
+        Decimal(precio).quantize(centavo, rounding=ROUND_HALF_UP),
+        descripcion or "",
+    )
+
+
+def _comprobar_reenvio(
+    session: Session,
+    pedido: Pedido,
+    id_cliente: int,
+    condicion_pago: str,
+    observaciones: str | None,
+    lineas: list[dict],
+    precio_lo_fija_el_servidor: bool,
+) -> None:
+    """Un reenvio solo devuelve el pedido existente si es el mismo pedido y sigue vigente. Si no, lanza
+    PedidoYaEnviadoError: responder "enviado" haria creer al vendedor que sus cambios se guardaron."""
+    if pedido.estado in ("ANULADO", "RECHAZADO"):
+        raise PedidoYaEnviadoError(
+            f"El pedido {pedido.numero_pedido} ya había llegado al servidor y está {pedido.estado}. "
+            "Empiece un pedido nuevo."
+        )
+
+    pedidas = []
+    for linea in lineas:
+        precio = linea["precio_unitario"]
+        if precio_lo_fija_el_servidor and linea["nivel_precio"] != "libre":
+            # El precio de la lista se calcula igual que al crear; si la lista no lo tiene, no coincide.
+            producto = session.get(Inventario, linea["id_producto"])
+            lista = session.query(ProductoPrecio).filter(ProductoPrecio.id_producto == linea["id_producto"]).first()
+            elegido = getattr(lista, linea["nivel_precio"]) if lista is not None else None
+            precio = _precio_de_lista(producto, elegido, linea["tipo_venta"]) if producto and elegido else 0
+        pedidas.append(
+            _firma_de_linea(linea["id_producto"], linea["cantidad"], linea["tipo_venta"], precio, linea["descripcion"])
+        )
+    guardadas = [
+        _firma_de_linea(d.id_producto, d.cantidad, d.tipo_venta, d.precio_unitario, d.descripcion)
+        for d in pedido.detalles
+    ]
+
+    if (
+        pedido.id_cliente != id_cliente
+        or pedido.condicion_pago != condicion_pago
+        or (pedido.observaciones or "") != (observaciones or "")
+        or sorted(pedidas) != sorted(guardadas)
+    ):
+        raise PedidoYaEnviadoError(
+            f"El pedido {pedido.numero_pedido} ya había llegado al servidor y los cambios no se guardaron. "
+            "Revíselo en Pedidos: para corregirlo, anúlelo (o pídalo a caja) y cree uno nuevo."
+        )
+
+
 def _unidades_por_producto(detalles: list) -> dict[int, Decimal]:
     """{id_producto: unidades de inventario que piden las lineas} (suma lineas repetidas del mismo producto)."""
     total: dict[int, Decimal] = {}
@@ -174,7 +236,8 @@ class PedidoService:
         usa el suyo. Caja/admin fijan el precio siempre. Un precio bajo el de lista sigue pasando por la autorizacion
         de `emitir_factura` al facturar.
         `id_cliente_local` es el identificador que genera la app movil: reenviar el mismo pedido devuelve el que
-        ya existe en vez de duplicarlo (el envio se corto despues de llegar al servidor)."""
+        ya existe en vez de duplicarlo (el envio se corto despues de llegar al servidor). Si el reenvio trae otra
+        cosa, o ese pedido ya se anulo o rechazo, lanza `PedidoYaEnviadoError`."""
         require_permiso(session, id_usuario, "pedidos", "crear")
         aplicar_lock_timeout(session)
 
@@ -183,10 +246,25 @@ class PedidoService:
         if id_vendedor is None:
             raise ValueError("El vendedor es obligatorio para crear un pedido")
 
-        if id_cliente_local:
+        def _ya_creado() -> Pedido | None:
+            if not id_cliente_local:
+                return None
             existente = PedidoService._buscar_por_id_local(session, id_vendedor, id_cliente_local)
             if existente is not None:
-                return existente
+                _comprobar_reenvio(
+                    session,
+                    existente,
+                    id_cliente,
+                    condicion_pago,
+                    observaciones,
+                    _normalizar_items(items, precio_lo_fija_el_servidor=propio is not None),
+                    propio is not None,
+                )
+            return existente
+
+        existente = _ya_creado()
+        if existente is not None:
+            return existente
 
         vendedor = session.get(Vendedor, id_vendedor)
         if vendedor is None:
@@ -300,10 +378,9 @@ class PedidoService:
             session.rollback()
             # Dos envios simultaneos del mismo id_cliente_local: el indice unico deja pasar solo uno y el otro
             # recibe el pedido ya creado, no un error.
-            if id_cliente_local:
-                existente = PedidoService._buscar_por_id_local(session, id_vendedor, id_cliente_local)
-                if existente is not None:
-                    return existente
+            existente = _ya_creado()
+            if existente is not None:
+                return existente
             if isinstance(exc, IntegrityError):
                 raise ValueError(traducir_error_trigger(exc)) from exc
             raise

@@ -19,13 +19,15 @@ abstract final class NexoColors {
   static const textMuted = Color(0xFF64748B);
   static const textLight = Color(0xFF94A3B8);
 
-  static const success = Color(0xFF16A34A);
+  // Los de estado son mas oscuros que en el escritorio: en un telefono al sol el texto de color tiene que leerse
+  // (contraste de al menos 4.5:1 sobre blanco y sobre su fondo claro).
+  static const success = Color(0xFF166534);
   static const successBg = Color(0xFFDCFCE7);
-  static const warning = Color(0xFFD97706);
+  static const warning = Color(0xFF92400E);
   static const warningBg = Color(0xFFFEF3C7);
-  static const danger = Color(0xFFDC2626);
+  static const danger = Color(0xFFB91C1C);
   static const dangerBg = Color(0xFFFEE2E2);
-  static const info = Color(0xFF0284C7);
+  static const info = Color(0xFF0369A1);
   static const infoBg = Color(0xFFEFF6FF);
 }
 
@@ -90,7 +92,7 @@ ThemeData buildNexoTheme() {
       fillColor: NexoColors.cardBg,
       isDense: true,
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-      hintStyle: const TextStyle(color: NexoColors.textLight),
+      hintStyle: const TextStyle(color: NexoColors.textMuted),
       prefixIconColor: NexoColors.textMuted,
       suffixIconColor: NexoColors.textMuted,
       border: borde(NexoColors.border),

@@ -1785,6 +1785,7 @@ def test_obtener_factura_anulada_muestra_el_detalle_del_snapshot(db_session):
     assert detalle.cantidad_producto == Decimal("3")
     assert detalle.precio_unitario == Decimal("20.00")
     assert detalle.observaciones_item == "Nota de prueba"
+    assert detalle.id_producto_factura == producto.id_producto
 
 
 def test_obtener_factura_inexistente_falla(db_session):

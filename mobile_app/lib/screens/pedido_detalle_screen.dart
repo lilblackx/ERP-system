@@ -106,6 +106,13 @@ class _PedidoDetalleScreenState extends State<PedidoDetalleScreen> {
                 ),
               ),
             ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              // La pantalla se cierra devolviendo el pedido: quien la abrio empieza uno nuevo con sus lineas.
+              onPressed: () => Navigator.of(context).pop(pedido),
+              icon: const Icon(Icons.replay),
+              label: const Text('Repetir pedido'),
+            ),
             TituloSeccion('Productos (${lineas.length})'),
             Card(
               child: Column(

@@ -15,28 +15,54 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 import jwt
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import update
+from sqlalchemy import text, update
 
 from app.api.factura_pdf import PdfNoDisponibleError, pdf_factura
 from app.api.limite import LimiteDeSolicitudes
 from app.config import desproteger_clave
 from app.db.models import Cliente, FacturaVenta, Inventario, ProductoPrecio, Usuario, Vendedor
 from app.db.session import SessionLocal
+from app.services.alcance_vendedor import vendedor_propio
 from app.services.auditoria import AuditoriaService
 from app.services.auth import CuentaBloqueadaError, authenticate
+from app.services.cuenta_cliente import cartera_vencida, cuenta_de_cliente
 from app.services.licencia import LicenciaSoloLecturaError
-from app.services.pedidos import PedidoService
+from app.services.pedidos import PedidoService, PedidoYaEnviadoError
 from app.services.permisos import PermisoDenegadoError, require_permiso
-from app.services.recuperacion_acceso import RecuperacionAccesoService
+from app.services.recuperacion_acceso import CodigoInvalidoError, RecuperacionAccesoService
 from app.services.reportes_vendedor import ReporteVendedorService
 from app.services.reservas_stock import reservado_por_producto
 from app.services.ventas import VentaService
 
-app = FastAPI(title="NexoERP - App móvil", version="1.0.0")
+
+def _version(texto: str | None) -> tuple[int, ...]:
+    partes = [int(parte) for parte in re.findall(r"\d+", texto or "")[:3]]
+    return tuple(partes + [0] * (3 - len(partes)))
+
+
+def _version_soportada(request: Request, x_app_version: Annotated[str | None, Header()] = None) -> None:
+    """Con `API_MOVIL_VERSION_MINIMA` puesta, las apps anteriores (o que no dicen su version) reciben un 426 con el
+    motivo, que todas muestran tal cual. Sin ella no se exige nada."""
+    minima = os.getenv("API_MOVIL_VERSION_MINIMA", "").strip()
+    if minima and request.url.path != "/api/movil/estado" and _version(x_app_version) < _version(minima):
+        raise HTTPException(426, f"Actualice la aplicación: esta versión ya no es compatible (mínima {minima}).")
+
+
+# La documentacion interactiva describe toda la API a quien llegue a ella: solo se publica pidiendolo (desarrollo).
+_DOCS = os.getenv("API_MOVIL_DOCS") == "1"
+app = FastAPI(
+    title="NexoERP - App móvil",
+    version="1.0.0",
+    docs_url="/docs" if _DOCS else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if _DOCS else None,
+    dependencies=[Depends(_version_soportada)],
+)
 security = HTTPBearer(auto_error=False)
 TOKEN_TTL = timedelta(hours=12)
 
@@ -47,6 +73,9 @@ _VENTANA_SEG = 15 * 60
 _limite_login = LimiteDeSolicitudes(int(os.getenv("API_MOVIL_MAX_LOGIN", "60")), _VENTANA_SEG)
 _limite_recuperar_ip = LimiteDeSolicitudes(int(os.getenv("API_MOVIL_MAX_RECUPERAR_IP", "30")), _VENTANA_SEG)
 _limite_recuperar_usuario = LimiteDeSolicitudes(int(os.getenv("API_MOVIL_MAX_RECUPERAR_USUARIO", "5")), _VENTANA_SEG)
+
+
+MAX_LINEAS_PEDIDO = 200
 
 
 class ItemPedido(BaseModel):
@@ -77,7 +106,7 @@ class PedidoCreate(BaseModel):
     condicion_pago: str = "contado"
     observaciones: str | None = Field(default=None, max_length=255)
     id_cliente_local: str = Field(min_length=1, max_length=64)
-    items: list[ItemPedido] = Field(min_length=1)
+    items: list[ItemPedido] = Field(min_length=1, max_length=MAX_LINEAS_PEDIDO)
 
 
 class LoginRequest(BaseModel):
@@ -187,6 +216,8 @@ def _current_user(
 def _error(exc: Exception) -> HTTPException:
     if isinstance(exc, PermisoDenegadoError):
         return HTTPException(403, str(exc))
+    if isinstance(exc, PedidoYaEnviadoError):
+        return HTTPException(409, str(exc))
     if isinstance(exc, ValueError | KeyError):
         return HTTPException(400, str(exc))
     return HTTPException(500, "No se pudo completar la operación")
@@ -262,6 +293,24 @@ def _serializar_factura(factura: FacturaVenta) -> dict:
         "total": _decimal(factura.total_a_cobrar if hasattr(factura, "total_a_cobrar") else factura.total_venta),
         "observaciones": factura.observaciones_factura,
     }
+
+
+def _disponible(producto: Inventario, reservado: Decimal) -> str:
+    """Unidades que de verdad se pueden pedir: ni las apartadas por otros pedidos ni las del stock minimo (crear el
+    pedido las rechaza, ver PedidoService.crear_pedido)."""
+    libre = (producto.cantidad_unidad or Decimal("0")) - reservado - (producto.cantidad_minima or Decimal("0"))
+    return str(max(libre, Decimal("0")))
+
+
+@app.get("/api/movil/estado")
+def estado():
+    """Para vigilar la API: responde sin sesion, y 503 si no puede abrir la base."""
+    try:
+        with _session() as session:
+            session.execute(text("SELECT 1"))
+    except Exception as exc:
+        raise HTTPException(503, "El servidor no puede abrir la base de datos") from exc
+    return {"estado": "ok", "version_minima": os.getenv("API_MOVIL_VERSION_MINIMA", "").strip() or None}
 
 
 @app.post("/api/movil/login")
@@ -348,6 +397,42 @@ def clientes(
         }
 
 
+@app.get("/api/movil/clientes/{id_cliente}")
+def cuenta_cliente(id_cliente: int, usuario_id: Annotated[int, Depends(_current_user)]):
+    """Ficha del cliente con sus facturas abiertas: lo que la oficina va a mirar al facturarle."""
+    with _session() as session:
+        try:
+            datos = cuenta_de_cliente(session, id_cliente, usuario_id)
+        except (PermisoDenegadoError, ValueError) as exc:
+            raise _error(exc) from exc
+        cliente = _serializar_cliente(datos.pop("cliente"))
+        return {"cliente": cliente, **_json_reporte(datos)}
+
+
+@app.get("/api/movil/resumen")
+def resumen(usuario_id: Annotated[int, Depends(_current_user)]):
+    """Como va el mes del vendedor, para la primera pantalla."""
+    hoy = date.today()
+    desde = hoy.replace(day=1)
+    with _session() as session:
+        try:
+            ventas = ReporteVendedorService.ventas(session, usuario_id, desde, hoy)
+            comisiones = ReporteVendedorService.comisiones(session, usuario_id, desde, hoy)
+        except (PermisoDenegadoError, ValueError) as exc:
+            raise _error(exc) from exc
+        vencidas, total_vencido = cartera_vencida(session, vendedor_propio(session, usuario_id))
+        return _json_reporte(
+            {
+                "ventas_mes": ventas["total"],
+                "facturas_mes": ventas["facturas"],
+                "comision_mes": comisiones["total"],
+                "comision_por_cobrar": comisiones["saldo_por_cobrar"],
+                "vencidas_cantidad": vencidas,
+                "vencidas_total": total_vencido,
+            }
+        )
+
+
 @app.get("/api/movil/inventario")
 def inventario(
     usuario_id: Annotated[int, Depends(_current_user)],
@@ -381,7 +466,7 @@ def inventario(
                 item = _serializar_producto(producto, precios)
                 reservado_unidades = reservado.get(producto.id_producto, Decimal("0"))
                 item["reservado_unidades"] = str(reservado_unidades)
-                item["disponible_unidades"] = str((producto.cantidad_unidad or Decimal("0")) - reservado_unidades)
+                item["disponible_unidades"] = _disponible(producto, reservado_unidades)
                 items.append(item)
             return {
                 "items": items,
@@ -406,7 +491,7 @@ def producto(id_producto: int, usuario_id: Annotated[int, Depends(_current_user)
             data = _serializar_producto(producto, {id_producto: precio} if precio else {})
             reservado = reservado_por_producto(session, [id_producto])[id_producto]
             data["reservado_unidades"] = str(reservado)
-            data["disponible_unidades"] = str((producto.cantidad_unidad or Decimal("0")) - reservado)
+            data["disponible_unidades"] = _disponible(producto, reservado)
             return data
         except (PermisoDenegadoError, ValueError) as exc:
             raise _error(exc) from exc
@@ -524,6 +609,10 @@ def verificar_recuperar_clave(datos: RecuperarClaveVerificar, request: Request):
                 session, datos.usuario, datos.codigo, datos.nueva_clave
             )
             return {"mensaje": "Clave actualizada. Ya puede iniciar sesión con la nueva clave."}
+        except CodigoInvalidoError as exc:
+            # Un solo mensaje: los detalles ("no hay codigo pendiente", "se agotaron los intentos") solo existen para
+            # un usuario real y revelarian cuales lo son.
+            raise HTTPException(400, "El código es incorrecto o venció. Solicite uno nuevo si no le sirve.") from exc
         except ValueError as exc:
             raise _error(exc) from exc
         except Exception as exc:
@@ -564,8 +653,14 @@ def factura(id_factura: int, usuario_id: Annotated[int, Depends(_current_user)])
             factura_obj = datos["factura"]
             base = _serializar_factura(factura_obj)
             base["total"] = _decimal(factura_obj.total_a_cobrar)
+            anulada = factura_obj.estado_factura == "ANULADA"
             return {
                 **base,
+                "subtotal": _decimal(factura_obj.total_venta),
+                "descuento": _decimal(factura_obj.monto_descuento),
+                "iva": _decimal(factura_obj.monto_iva),
+                "saldo_pendiente": "0.00" if anulada else _decimal(datos["saldo_pendiente"]),
+                "tasa_bcv": _decimal(factura_obj.tasa.tasa_bcv) if factura_obj.tasa else None,
                 "detalles": [
                     {
                         "id_producto": detalle.id_producto_factura,
@@ -573,6 +668,11 @@ def factura(id_factura: int, usuario_id: Annotated[int, Depends(_current_user)])
                         "cantidad": _decimal(detalle.cantidad_producto),
                         "tipo_venta": detalle.tipo_venta,
                         "precio_unitario": _decimal(detalle.precio_unitario),
+                        "subtotal": str(
+                            (Decimal(detalle.cantidad_producto) * Decimal(detalle.precio_unitario)).quantize(
+                                Decimal("0.01")
+                            )
+                        ),
                     }
                     for detalle in datos["detalles"]
                 ],
@@ -664,10 +764,33 @@ def licencia_solo_lectura(_, exc: LicenciaSoloLecturaError):
     """Sin licencia vigente la base queda en solo lectura (instalar_gate): el celular puede consultar, pero un pedido
     o una anulacion se rechazan. Se devuelve el motivo para que el vendedor no vea un 'error interno' sin
     explicacion."""
+    motivo = str(exc).rstrip(". ")
     return JSONResponse(
         status_code=403,
-        content={"detail": f"El ERP está en modo solo lectura: {exc}. Avise a la oficina."},
+        content={"detail": f"El ERP está en modo solo lectura: {motivo}. Avise a la oficina."},
     )
+
+
+_NOMBRES_CAMPO = {"items": "productos", "precio_unitario": "precio", "clave": "clave", "id_cliente": "cliente"}
+
+
+def _campo_invalido(error: dict) -> str:
+    """("body", "items", 0, "cantidad") -> "producto 1: cantidad"."""
+    ruta = [parte for parte in error.get("loc", ()) if parte not in ("body", "query", "path", "header")]
+    if ruta[:1] == ["items"] and len(ruta) > 2:
+        return f"producto {ruta[1] + 1}: {_NOMBRES_CAMPO.get(ruta[2], ruta[2])}"
+    return _NOMBRES_CAMPO.get(ruta[-1], str(ruta[-1])) if ruta else "formato de la solicitud"
+
+
+@app.exception_handler(RequestValidationError)
+def datos_no_validos(_, exc: RequestValidationError):
+    """La app muestra `detail` tal cual: tiene que ser una frase, no la lista de errores de pydantic."""
+    errores = exc.errors()
+    if any(e.get("type") == "too_long" and e.get("loc", ())[-1] == "items" for e in errores):
+        mensaje = f"Un pedido admite hasta {MAX_LINEAS_PEDIDO} productos."
+    else:
+        mensaje = f"Revise estos datos: {', '.join(dict.fromkeys(_campo_invalido(e) for e in errores))}."
+    return JSONResponse(status_code=422, content={"detail": mensaje})
 
 
 @app.exception_handler(Exception)

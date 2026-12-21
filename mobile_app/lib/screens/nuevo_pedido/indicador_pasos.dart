@@ -29,7 +29,13 @@ class IndicadorPasos extends StatelessWidget {
       final hecho = i < actual;
       final activo = i == actual;
       hijos.add(
-        InkWell(
+        Semantics(
+          button: true,
+          selected: activo,
+          label: 'Paso ${i + 1} de ${pasos.length}: ${pasos[i]}${hecho ? ', completado' : ''}',
+          excludeSemantics: true,
+          onTap: () => onTap(i),
+          child: InkWell(
           borderRadius: BorderRadius.circular(20),
           onTap: () => onTap(i),
           child: Padding(
@@ -70,6 +76,7 @@ class IndicadorPasos extends StatelessWidget {
               ],
             ),
           ),
+        ),
         ),
       );
     }

@@ -1,10 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../precios.dart';
 import '../services/session.dart';
 import '../theme.dart';
 import '../widgets/comunes.dart';
 import 'factura_pdf_screen.dart';
+
+double _monto(Object? valor) => numero(valor) ?? 0;
 
 class FacturaDetalleScreen extends StatefulWidget {
   const FacturaDetalleScreen({super.key, required this.idFactura});
@@ -78,7 +81,17 @@ class _FacturaDetalleScreenState extends State<FacturaDetalleScreen> {
                     FilaDato.texto('Vendedor', factura['vendedor'] ?? '-'),
                     FilaDato.texto('Condición de pago', factura['condicion_pago'] ?? '-'),
                     const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Divider()),
+                    if (factura['estado']?.toString().toUpperCase() != 'ANULADA' && factura['subtotal'] != null) ...[
+                      FilaDato.texto('Subtotal', dinero(factura['subtotal'])),
+                      if (_monto(factura['descuento']) > 0)
+                        FilaDato.texto('Descuento', '- ${dinero(factura['descuento'])}'),
+                      if (_monto(factura['iva']) > 0) FilaDato.texto('IVA', dinero(factura['iva'])),
+                    ],
                     FilaDato.texto('Total', dinero(factura['total']), destacado: true),
+                    if (_monto(factura['tasa_bcv']) > 0)
+                      FilaDato.texto('En bolívares (BCV)', bolivares(_monto(factura['total']) * _monto(factura['tasa_bcv']))),
+                    if (factura['saldo_pendiente'] != null && _monto(factura['saldo_pendiente']) > 0)
+                      FilaDato.texto('Saldo pendiente', dinero(factura['saldo_pendiente'])),
                   ],
                 ),
               ),

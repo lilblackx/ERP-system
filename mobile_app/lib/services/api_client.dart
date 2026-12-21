@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import '../version.dart';
 import 'almacen_token.dart';
 
 class ApiException implements Exception {
@@ -30,12 +31,17 @@ class ApiClient {
   /// Se llama cuando el servidor rechaza el token (401) en una sesion ya iniciada: vencio o la clave cambio.
   void Function()? onSesionExpirada;
 
+  /// Se llama con cada respuesta del servidor, sea cual sea su codigo: hay conexion.
+  void Function()? onRespuesta;
+
   /// Sin esto una API caida o un firewall que descarta paquetes dejan la pantalla cargando para siempre.
   static const _limite = Duration(seconds: 15);
   static const _limitePdf = Duration(seconds: 45);
   // Cerrar sesion no debe dejar al vendedor esperando si no hay red.
   static const _limiteCierre = Duration(seconds: 4);
   static const _sinConexion = 'No se pudo conectar con el servidor. Revise su conexión e intente de nuevo.';
+
+  bool get tieneToken => _token != null;
 
   Future<void> cargarSesion() async {
     _token = await _almacen.leer();
@@ -70,7 +76,7 @@ class ApiClient {
         await _http
             .post(
               Uri.parse('$baseUrl/api/movil/logout'),
-              headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'},
+              headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json', 'X-App-Version': versionApp},
             )
             .timeout(_limiteCierre);
       } on TimeoutException {
@@ -86,19 +92,26 @@ class ApiClient {
 
   Future<Map<String, dynamic>> perfil() => _get('/api/movil/perfil');
 
-  Future<Map<String, dynamic>> clientes({String? buscar, int pagina = 1}) {
+  Future<Map<String, dynamic>> clientes({String? buscar, int pagina = 1, int porPagina = 30}) {
     return _get('/api/movil/clientes', {
       if (buscar != null && buscar.isNotEmpty) 'buscar': buscar,
       'pagina': pagina,
-      'por_pagina': 30,
+      'por_pagina': porPagina,
     });
   }
 
-  Future<Map<String, dynamic>> inventario({String? buscar, int pagina = 1}) {
+  /// El cliente con sus facturas abiertas: deuda, limite disponible y vencidas.
+  Future<Map<String, dynamic>> cuentaCliente(int idCliente) => _get('/api/movil/clientes/$idCliente');
+
+  Future<Map<String, dynamic>> resumen() => _get('/api/movil/resumen');
+
+  Future<Map<String, dynamic>> tasa() => _get('/api/movil/tasa');
+
+  Future<Map<String, dynamic>> inventario({String? buscar, int pagina = 1, int porPagina = 30}) {
     return _get('/api/movil/inventario', {
       if (buscar != null && buscar.isNotEmpty) 'buscar': buscar,
       'pagina': pagina,
-      'por_pagina': 30,
+      'por_pagina': porPagina,
     });
   }
 
@@ -189,7 +202,9 @@ class ApiClient {
   }) async {
     for (var intento = 0;; intento++) {
       try {
-        return await peticion().timeout(limite);
+        final respuesta = await peticion().timeout(limite);
+        onRespuesta?.call();
+        return respuesta;
       } on TimeoutException {
         throw ApiException('El servidor tardó demasiado en responder. Revise su conexión e intente de nuevo.');
       } on IOException {
@@ -201,7 +216,7 @@ class ApiClient {
   }
 
   Future<Map<String, String>> _headers() async {
-    final headers = <String, String>{'Accept': 'application/json'};
+    final headers = <String, String>{'Accept': 'application/json', 'X-App-Version': versionApp};
     if (_token != null) headers['Authorization'] = 'Bearer $_token';
     return headers;
   }

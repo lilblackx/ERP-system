@@ -31,6 +31,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  movil:
+    timeout-minutes: 20
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: mobile_app
+    steps:
+      - uses: actions/checkout@v6
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.3"
+          channel: stable
+          cache: true
+      - name: Dependencias
+        run: flutter pub get
+      - name: Analizar
+        run: flutter analyze
+      # La imagen de referencia del login se genero en Windows: en Linux el texto se dibuja distinto.
+      - name: Pruebas
+        run: flutter test --exclude-tags golden
+
   test:
     # La suite completa en un solo runner (~2700 tests, Qt + SQL Server compartiendo
     # los 4 vCPU) tarda ~31 min: 30 quedaba corto y GitHub cancelaba el job al 96%.

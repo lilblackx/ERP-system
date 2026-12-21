@@ -194,6 +194,11 @@ def _solicitar_codigo(session: Session, nombre_usuario: str, tipo: str) -> None:
         _crear_y_enviar_codigo(session, usuario, tipo)
 
 
+class CodigoInvalidoError(ValueError):
+    """El codigo no sirve (o el usuario no existe). El mensaje dice por que; quien atiende a desconocidos (la API
+    movil) lo reemplaza por uno solo para no revelar que usuarios existen."""
+
+
 def _consumir_codigo(session: Session, usuario: Usuario, tipo: str, codigo_ingresado: str) -> None:
     """Verifica el codigo vigente mas reciente de ese tipo para el usuario. Lanza
     ValueError con un mensaje apto para mostrar tal cual al usuario (mismo criterio que
@@ -212,24 +217,24 @@ def _consumir_codigo(session: Session, usuario: Usuario, tipo: str, codigo_ingre
         .first()
     )
     if registro is None:
-        raise ValueError("No hay un código pendiente para este usuario. Solicite uno nuevo.")
+        raise CodigoInvalidoError("No hay un código pendiente para este usuario. Solicite uno nuevo.")
 
     if registro.fecha_expiracion < datetime.now():
         registro.usado = True
         session.commit()
-        raise ValueError("El código venció. Solicite uno nuevo.")
+        raise CodigoInvalidoError("El código venció. Solicite uno nuevo.")
 
     if registro.intentos_verificacion >= MAX_INTENTOS_VERIFICACION:
         registro.usado = True
         session.commit()
-        raise ValueError("Se agotaron los intentos para este código. Solicite uno nuevo.")
+        raise CodigoInvalidoError("Se agotaron los intentos para este código. Solicite uno nuevo.")
 
     if not hmac.compare_digest(_hash_codigo(codigo_ingresado), registro.codigo_hash):
         registro.intentos_verificacion += 1
         if registro.intentos_verificacion >= MAX_INTENTOS_VERIFICACION:
             registro.usado = True
         session.commit()
-        raise ValueError("Codigo incorrecto.")
+        raise CodigoInvalidoError("Codigo incorrecto.")
 
     registro.usado = True
     session.commit()
@@ -268,15 +273,17 @@ class RecuperacionAccesoService:
 
     @staticmethod
     def verificar_codigo_y_cambiar_clave(session: Session, nombre_usuario: str, codigo: str, nueva_clave: str) -> None:
+        # La politica se valida primero para cualquier nombre (tambien uno que no existe: si no, una clave debil
+        # revelaria cuales existen).
+        validar_password_policy(nueva_clave)
         usuario = _buscar_usuario(session, nombre_usuario)
         if usuario is None:
-            raise ValueError("Codigo incorrecto.")
+            raise CodigoInvalidoError("Codigo incorrecto.")
 
         # Se valida la politica ANTES de consumir el codigo: si la clave elegida no
         # cumple, no tiene sentido quemar el codigo (ni sus intentos) por un problema
         # que no tiene nada que ver con el codigo en si -- el usuario deberia poder
         # reintentar con otra clave sin pedir un codigo nuevo.
-        validar_password_policy(nueva_clave)
         _consumir_codigo(session, usuario, TIPO_RECUPERAR_CLAVE, codigo)
 
         usuario.clave = hash_password(nueva_clave)

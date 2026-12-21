@@ -455,7 +455,7 @@ def test_crear_pedido_sin_licencia_explica_el_solo_lectura(http, db_session, mon
 
     assert r.status_code == 403
     assert "solo lectura" in r.json()["detail"]
-    assert "licencia" in r.json()["detail"]
+    assert "licencia activada. Avise" in r.json()["detail"]
 
 
 def test_crear_pedido_responde_201_y_aparta_el_stock(http, db_session):
@@ -484,6 +484,42 @@ def test_reenviar_el_mismo_pedido_no_lo_duplica(http, db_session):
     assert primero.status_code == segundo.status_code == 201
     assert primero.json()["id"] == segundo.json()["id"]
     assert db_session.query(Pedido).count() == 1
+
+
+def test_reenviar_un_pedido_cambiado_responde_409_con_el_numero_del_que_llego(http, db_session):
+    esc = _escenario(db_session)
+    headers = _auth(esc.usuario)
+    primero = http.post("/api/movil/pedidos", json=_cuerpo_pedido(esc), headers=headers)
+
+    segundo = http.post("/api/movil/pedidos", json=_cuerpo_pedido(esc, cantidad=9), headers=headers)
+
+    assert segundo.status_code == 409
+    assert primero.json()["numero"] in segundo.json()["detail"]
+    assert db_session.query(Pedido).count() == 1
+
+
+def test_el_detalle_de_una_factura_anulada_se_puede_consultar(http, db_session):
+    esc = _escenario(db_session)
+    factura = VentaService.emitir_factura(
+        db_session,
+        id_cliente=esc.cliente.id_cliente,
+        id_usuario=esc.admin.id_usuario,
+        id_vendedor=esc.vendedor.id_vendedor,
+        condicion_pago="contado",
+        pagos=pago_contado(db_session),
+        items=[
+            {"id_producto": esc.producto.id_producto, "cantidad": 2, "precio_unitario": "20.00", "tipo_venta": "unidad"}
+        ],
+    )
+    VentaService.anular_factura(db_session, factura.id_factura, id_usuario=esc.admin.id_usuario, motivo="Error")
+
+    respuesta = http.get(f"/api/movil/facturas/{factura.id_factura}", headers=_auth(esc.usuario))
+
+    assert respuesta.status_code == 200
+    (linea,) = respuesta.json()["detalles"]
+    assert linea["id_producto"] == esc.producto.id_producto
+    assert linea["nombre"] == esc.producto.nombre_producto
+    assert Decimal(linea["cantidad"]) == Decimal("2")
 
 
 def test_el_vendedor_no_puede_crear_pedidos_a_nombre_de_otro(http, db_session):
@@ -1280,3 +1316,144 @@ def test_reporte_de_comisiones_por_estado_y_saldo(http, db_session):
         (liberada.id_factura, "liberada"),
         (pagada.id_factura, "pagada"),
     }
+
+
+# --- cuenta del cliente, resumen y endurecimiento --------------------------------------
+
+
+def _facturar_a_credito(db, esc, cantidad=2):
+    return VentaService.emitir_factura(
+        db,
+        id_cliente=esc.cliente.id_cliente,
+        id_usuario=esc.admin.id_usuario,
+        id_vendedor=esc.vendedor.id_vendedor,
+        condicion_pago="credito",
+        items=[
+            {
+                "id_producto": esc.producto.id_producto,
+                "cantidad": cantidad,
+                "precio_unitario": "20.00",
+                "tipo_venta": "unidad",
+            }
+        ],
+    )
+
+
+def _con_credito(db, esc):
+    esc.cliente.limite_credito = Decimal("100.00")
+    db.commit()
+    return esc
+
+
+def test_la_cuenta_del_cliente_muestra_deuda_disponible_y_facturas_abiertas(http, db_session):
+    esc = _con_credito(db_session, _escenario(db_session))
+    factura = _facturar_a_credito(db_session, esc)
+
+    datos = http.get(f"/api/movil/clientes/{esc.cliente.id_cliente}", headers=_auth(esc.usuario)).json()
+
+    assert datos["cliente"]["id_cliente"] == esc.cliente.id_cliente
+    assert Decimal(datos["deuda"]) == Decimal("40.00")
+    assert Decimal(datos["disponible"]) == Decimal("60.00")
+    assert datos["vencidas"] == 0
+    assert [c["id_factura"] for c in datos["cuentas"]] == [factura.id_factura]
+
+
+def test_un_vendedor_no_ve_la_cuenta_de_un_cliente_de_otro(http, db_session):
+    esc = _escenario(db_session)
+    ajeno = crear_cliente(db_session, vendedor_cliente=crear_vendedor(db_session).id_vendedor)
+
+    respuesta = http.get(f"/api/movil/clientes/{ajeno.id_cliente}", headers=_auth(esc.usuario))
+
+    assert respuesta.status_code == 403
+
+
+def test_el_detalle_de_factura_trae_subtotales_y_saldo(http, db_session):
+    esc = _con_credito(db_session, _escenario(db_session))
+    factura = _facturar_a_credito(db_session, esc, cantidad=3)
+
+    datos = http.get(f"/api/movil/facturas/{factura.id_factura}", headers=_auth(esc.usuario)).json()
+
+    assert Decimal(datos["subtotal"]) == Decimal("60.00")
+    assert Decimal(datos["saldo_pendiente"]) == Decimal("60.00")
+    assert Decimal(datos["detalles"][0]["subtotal"]) == Decimal("60.00")
+
+
+def test_el_resumen_del_mes_cuenta_las_ventas_del_vendedor(http, db_session):
+    esc = _con_credito(db_session, _escenario(db_session))
+    _facturar_a_credito(db_session, esc)
+    for recurso in ("reportes_ventas", "reportes_comisiones"):
+        asignar_permiso(db_session, esc.usuario.rol, _permiso(db_session, recurso, "ver"))
+
+    datos = http.get("/api/movil/resumen", headers=_auth(esc.usuario)).json()
+
+    assert Decimal(datos["ventas_mes"]) == Decimal("40.00")
+    assert datos["facturas_mes"] == 1
+    assert datos["vencidas_cantidad"] == 0
+
+
+def test_lo_disponible_descuenta_el_stock_minimo(http, db_session):
+    esc = _escenario(db_session, stock=50, cantidad_minima=8)
+
+    (item,) = http.get("/api/movil/inventario", headers=_auth(esc.usuario)).json()["items"]
+
+    assert Decimal(item["disponible_unidades"]) == Decimal("42")
+    assert Decimal(item["stock_unidades"]) == Decimal("50")
+
+
+def test_estado_responde_sin_sesion(http):
+    respuesta = http.get("/api/movil/estado")
+
+    assert respuesta.status_code == 200
+    assert respuesta.json()["estado"] == "ok"
+
+
+def test_la_documentacion_interactiva_no_se_publica(http):
+    assert http.get("/docs").status_code == 404
+    assert http.get("/openapi.json").status_code == 404
+
+
+def test_una_version_vieja_recibe_426_cuando_se_exige_una_minima(http, db_session, monkeypatch):
+    esc = _escenario(db_session)
+    monkeypatch.setenv("API_MOVIL_VERSION_MINIMA", "1.2.0")
+
+    vieja = http.get("/api/movil/clientes", headers={**_auth(esc.usuario), "X-App-Version": "1.1.9"})
+    sin_version = http.get("/api/movil/clientes", headers=_auth(esc.usuario))
+    nueva = http.get("/api/movil/clientes", headers={**_auth(esc.usuario), "X-App-Version": "1.10.0"})
+
+    assert (vieja.status_code, sin_version.status_code, nueva.status_code) == (426, 426, 200)
+    assert "Actualice" in vieja.json()["detail"]
+    assert http.get("/api/movil/estado").status_code == 200
+
+
+def test_los_errores_de_validacion_son_una_frase(http, db_session):
+    esc = _escenario(db_session)
+
+    respuesta = http.post("/api/movil/pedidos", json=_cuerpo_pedido(esc, cantidad=0), headers=_auth(esc.usuario))
+
+    assert respuesta.status_code == 422
+    assert respuesta.json()["detail"] == "Revise estos datos: producto 1: cantidad."
+
+
+def test_un_pedido_tiene_un_maximo_de_productos(http, db_session):
+    esc = _escenario(db_session)
+    cuerpo = _cuerpo_pedido(esc)
+    cuerpo["items"] = cuerpo["items"] * 201
+
+    respuesta = http.post("/api/movil/pedidos", json=cuerpo, headers=_auth(esc.usuario))
+
+    assert respuesta.status_code == 422
+    assert "hasta 200" in respuesta.json()["detail"]
+
+
+def test_verificar_el_codigo_responde_igual_exista_o_no_el_usuario(http, db_session):
+    crear_usuario(db_session, nombre_usuario="jperez")
+    cuerpo = {"codigo": "000000", "nueva_clave": "NuevaClave123!"}
+
+    existe = http.post("/api/movil/recuperar-clave/verificar", json={**cuerpo, "usuario": "jperez"})
+    no_existe = http.post("/api/movil/recuperar-clave/verificar", json={**cuerpo, "usuario": "fantasma"})
+    debil = {"codigo": "000000", "nueva_clave": "x"}
+    existe_debil = http.post("/api/movil/recuperar-clave/verificar", json={**debil, "usuario": "jperez"})
+    no_existe_debil = http.post("/api/movil/recuperar-clave/verificar", json={**debil, "usuario": "fantasma"})
+
+    assert (existe.status_code, existe.json()) == (no_existe.status_code, no_existe.json())
+    assert (existe_debil.status_code, existe_debil.json()) == (no_existe_debil.status_code, no_existe_debil.json())

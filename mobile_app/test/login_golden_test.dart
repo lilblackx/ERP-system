@@ -1,3 +1,7 @@
+// La imagen de referencia se genero en Windows: en CI (Linux) se excluye.
+@Tags(['golden'])
+library;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nexoerp_vendedores/screens/login_screen.dart';

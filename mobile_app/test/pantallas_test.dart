@@ -63,6 +63,7 @@ Future<void> _montar(
       httpClient: MockClient(servidor.responder),
       almacen: AlmacenMemoria('token'),
     ),
+    almacen: AlmacenLocalMemoria(),
   );
   await tester.pumpWidget(
     ChangeNotifierProvider.value(

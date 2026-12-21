@@ -46,6 +46,13 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 Si cambias el secreto, las sesiones abiertas en los teléfonos dejan de valer y hay que volver a iniciar sesión.
 
+Variables opcionales del mismo `.env`:
+
+- `API_MOVIL_VERSION_MINIMA=1.0.0`: las apps anteriores (o que no dicen su versión) reciben un aviso para actualizar.
+- `API_MOVIL_DOCS=1`: publica `/docs` y `/openapi.json` (solo para desarrollo).
+
+`GET /api/movil/estado` responde sin sesión y sirve para vigilar que la API y la base estén arriba.
+
 ## Ejecutar la app en un teléfono (desarrollo)
 
 1. Activa la depuración USB en el teléfono, conéctalo con un cable de datos y acepta la autorización.

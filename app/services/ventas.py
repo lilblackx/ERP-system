@@ -218,6 +218,9 @@ def _detalles_desde_snapshot(json_texto: str) -> list:
     lineas = json.loads(json_texto)
     return [
         SimpleNamespace(
+            # Las facturas anuladas antes de guardar el id lo traen vacio.
+            id_producto_factura=linea.get("id_producto_factura"),
+            descripcion=linea.get("descripcion"),
             producto=SimpleNamespace(
                 cod_producto=linea.get("cod_producto"),
                 nombre_producto=linea.get("nombre_producto") or "Producto eliminado",
@@ -1292,6 +1295,8 @@ class VentaService:
         factura.detalle_anulado = json.dumps(
             [
                 {
+                    "id_producto_factura": d.id_producto_factura,
+                    "descripcion": d.descripcion,
                     "cod_producto": d.producto.cod_producto if d.producto else None,
                     "nombre_producto": d.producto.nombre_producto if d.producto else "Producto eliminado",
                     "tipo_venta": d.tipo_venta,

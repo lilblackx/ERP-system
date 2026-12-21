@@ -22,8 +22,15 @@ const _perfil = {
   'rol': 'VENDEDOR',
 };
 
-Session _sesion(Future<http.Response> Function(http.Request) respuesta, AlmacenMemoria almacen) {
-  return Session(ApiClient(baseUrl: 'http://servidor.test', httpClient: MockClient(respuesta), almacen: almacen));
+Session _sesion(
+  Future<http.Response> Function(http.Request) respuesta,
+  AlmacenMemoria almacen, [
+  AlmacenLocalMemoria? local,
+]) {
+  return Session(
+    ApiClient(baseUrl: 'http://servidor.test', httpClient: MockClient(respuesta), almacen: almacen),
+    almacen: local ?? AlmacenLocalMemoria(),
+  );
 }
 
 void main() {
@@ -67,6 +74,34 @@ void main() {
       expect(sesion.loading, isFalse);
       expect(sesion.isAuthenticated, isFalse);
       expect(almacen.token, 'valido');
+    });
+
+    test('sin senal entra con el perfil guardado, para poder tomar pedidos', () async {
+      final local = AlmacenLocalMemoria()..guardados['perfil'] = jsonEncode(_perfil);
+      final sesion = _sesion(
+        (_) async => throw const SocketException('Connection refused'),
+        AlmacenMemoria('valido'),
+        local,
+      );
+
+      await sesion.initialize();
+
+      expect(sesion.isAuthenticated, isTrue);
+      expect(sesion.user?['usuario'], 'vendedor1');
+    });
+
+    test('con un 401 el perfil guardado no sirve para entrar', () async {
+      final local = AlmacenLocalMemoria()..guardados['perfil'] = jsonEncode(_perfil);
+      final sesion = _sesion(
+        (_) async => _json({'detail': 'Sesión inválida o expirada'}, 401),
+        AlmacenMemoria('vencido'),
+        local,
+      );
+
+      await sesion.initialize();
+
+      expect(sesion.isAuthenticated, isFalse);
+      expect(local.guardados, isNot(contains('perfil')));
     });
 
     test('con el servidor caido termina de cargar, va al login y conserva el token', () async {

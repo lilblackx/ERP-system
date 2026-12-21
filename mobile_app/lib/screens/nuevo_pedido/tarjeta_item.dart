@@ -53,7 +53,11 @@ class TarjetaItem extends StatelessWidget {
               padding: const EdgeInsets.only(right: 8),
               child: Row(
                 children: [
-                  BotonCantidad(icono: Icons.remove, onPressed: item.cantidadNumero > 1 ? onMenos : null),
+                  BotonCantidad(
+                    icono: Icons.remove,
+                    etiqueta: 'Quitar una',
+                    onPressed: item.cantidadNumero > 1 ? onMenos : null,
+                  ),
                   SizedBox(
                     width: 64,
                     child: TextField(
@@ -65,11 +69,10 @@ class TarjetaItem extends StatelessWidget {
                       onChanged: (_) => onCambio(),
                     ),
                   ),
-                  BotonCantidad(icono: Icons.add, onPressed: onMas),
+                  BotonCantidad(icono: Icons.add, etiqueta: 'Agregar una', onPressed: onMas),
                   const Spacer(),
                   SegmentedButton<String>(
                     showSelectedIcon: false,
-                    style: const ButtonStyle(visualDensity: VisualDensity.compact),
                     segments: [
                       const ButtonSegment(value: 'unidad', label: Text('Und')),
                       ButtonSegment(value: 'bulto', label: const Text('Caja'), enabled: porCaja != null),
@@ -91,14 +94,12 @@ class TarjetaItem extends StatelessWidget {
                       label: Text('P${nivel.substring(7)} · ${dinero(precioNivel)}'),
                       selected: item.nivelPrecio == nivel,
                       onSelected: (_) => onNivel(nivel),
-                      visualDensity: VisualDensity.compact,
                     ),
                 ChoiceChip(
                   avatar: item.esLibre ? null : const Icon(Icons.edit_outlined, size: 16),
                   label: const Text('Otro'),
                   selected: item.esLibre,
                   onSelected: (_) => onNivel(nivelLibre),
-                  visualDensity: VisualDensity.compact,
                 ),
               ],
             ),
@@ -198,20 +199,23 @@ class AvisoPrecio extends StatelessWidget {
 }
 
 class BotonCantidad extends StatelessWidget {
-  const BotonCantidad({super.key, required this.icono, required this.onPressed});
+  const BotonCantidad({super.key, required this.icono, required this.etiqueta, required this.onPressed});
 
   final IconData icono;
+
+  /// Lo que lee TalkBack (y lo que aparece al mantener pulsado).
+  final String etiqueta;
   final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
     return IconButton.filledTonal(
       onPressed: onPressed,
-      icon: Icon(icono, size: 18),
+      tooltip: etiqueta,
+      icon: Icon(icono, size: 20),
       style: IconButton.styleFrom(
         backgroundColor: NexoColors.blueLight,
         foregroundColor: NexoColors.primary,
-        visualDensity: VisualDensity.compact,
       ),
     );
   }

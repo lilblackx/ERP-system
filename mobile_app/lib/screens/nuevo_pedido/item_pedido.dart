@@ -6,7 +6,26 @@ import '../../precios.dart';
 class ItemPedido {
   ItemPedido(this.producto);
 
-  final Map<String, dynamic> producto;
+  /// Linea recuperada de un borrador (ver `aBorrador`).
+  factory ItemPedido.deBorrador(Map<String, dynamic> datos) {
+    final item = ItemPedido(datos['producto'] as Map<String, dynamic>)
+      ..tipoVenta = datos['tipo'] as String
+      ..nivelPrecio = datos['nivel'] as String;
+    item.cantidad.text = datos['cantidad'] as String;
+    item.precioLibre.text = datos['precio_libre'] as String;
+    return item;
+  }
+
+  Map<String, dynamic> aBorrador() => {
+        'producto': producto,
+        'cantidad': cantidad.text,
+        'precio_libre': precioLibre.text,
+        'tipo': tipoVenta,
+        'nivel': nivelPrecio,
+      };
+
+  /// Se reemplaza al recuperar un borrador: los precios y el disponible pueden haber cambiado.
+  Map<String, dynamic> producto;
   final TextEditingController cantidad = TextEditingController(text: '1');
   final TextEditingController precioLibre = TextEditingController();
   String tipoVenta = 'unidad';

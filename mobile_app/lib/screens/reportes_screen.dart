@@ -495,7 +495,10 @@ class _GraficoBarrasState extends State<_GraficoBarras> {
           style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16, color: NexoColors.textDark),
         ),
         const SizedBox(height: 12),
-        SizedBox(
+        Semantics(
+          label: 'Gráfico de ventas por ${widget.porMes ? 'mes' : 'día'}: ${serie.length} barras, la mayor de '
+              '${dinero(maximo)}',
+          child: SizedBox(
           height: 140,
           child: LayoutBuilder(
             builder: (context, restricciones) {
@@ -537,6 +540,7 @@ class _GraficoBarrasState extends State<_GraficoBarras> {
               );
             },
           ),
+        ),
         ),
         Container(height: 1, color: NexoColors.border),
         const SizedBox(height: 4),
