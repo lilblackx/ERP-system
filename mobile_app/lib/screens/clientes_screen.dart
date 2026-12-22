@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../services/contacto.dart';
@@ -22,23 +23,22 @@ class _ClientesScreenState extends State<ClientesScreen> {
   Future<void> _abrir(Uri? uri) async {
     if (uri != null && await abrirEnlace(uri)) return;
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No se pudo abrir ese número')));
+    avisar(context, 'No se pudo abrir ese número', error: true);
   }
 
   void _verCliente(Map<String, dynamic> cliente) {
     final telefono = cliente['telefono']?.toString().trim() ?? '';
-    showModalBottomSheet<void>(
+    showShadSheet<void>(
       context: context,
-      isScrollControlled: true,
-      builder: (hoja) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+      side: ShadSheetSide.bottom,
+      builder: (hoja) => ShadSheet(
+        title: Text(cliente['nombre']?.toString() ?? ''),
+        child: Padding(
+          padding: const EdgeInsets.only(top: 12),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(cliente['nombre']?.toString() ?? '', style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 12),
               FilaDato.texto('Código', cliente['codigo'] ?? '-'),
               FilaDato.texto('Identificación', cliente['identificacion'] ?? '-'),
               FilaDato.texto('Teléfono', cliente['telefono'] ?? '-'),
@@ -53,25 +53,25 @@ class _ClientesScreenState extends State<ClientesScreen> {
                 Row(
                   children: [
                     Expanded(
-                      child: OutlinedButton.icon(
+                      child: ShadButton.outline(
                         onPressed: () => _abrir(uriLlamada(telefono)),
-                        icon: const Icon(Icons.call_outlined),
-                        label: const Text('Llamar'),
+                        leading: const Icon(LucideIcons.phone),
+                        child: const Text('Llamar'),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: OutlinedButton.icon(
+                      child: ShadButton.outline(
                         onPressed: () => _abrir(uriWhatsApp(telefono)),
-                        icon: const Icon(Icons.chat_outlined),
-                        label: const Text('WhatsApp'),
+                        leading: const Icon(LucideIcons.messageCircle),
+                        child: const Text('WhatsApp'),
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 8),
               ],
-              OutlinedButton.icon(
+              ShadButton.outline(
                 onPressed: () {
                   Navigator.of(hoja).pop();
                   Navigator.of(context).push(
@@ -83,18 +83,18 @@ class _ClientesScreenState extends State<ClientesScreen> {
                     ),
                   );
                 },
-                icon: const Icon(Icons.account_balance_wallet_outlined),
-                label: const Text('Ver cuenta'),
+                leading: const Icon(LucideIcons.wallet),
+                child: const Text('Ver cuenta'),
               ),
               if (widget.onNuevoPedido != null) ...[
                 const SizedBox(height: 8),
-                FilledButton.icon(
+                ShadButton(
                   onPressed: () {
                     Navigator.of(hoja).pop();
                     widget.onNuevoPedido!(cliente);
                   },
-                  icon: const Icon(Icons.add_shopping_cart),
-                  label: const Text('Nuevo pedido'),
+                  leading: const Icon(LucideIcons.shoppingCart),
+                  child: const Text('Nuevo pedido'),
                 ),
               ],
             ],
@@ -120,24 +120,17 @@ class _ClientesScreenState extends State<ClientesScreen> {
           child: ListaPaginada(
             filtro: _buscar,
             vacio: _buscar.isEmpty ? 'No tiene clientes asignados' : 'Ningún cliente coincide con "$_buscar"',
-            iconoVacio: Icons.people_outline,
+            iconoVacio: LucideIcons.users,
             cargar: (pagina) => catalogo.clientes(buscar: _buscar, pagina: pagina),
             itemBuilder: (context, cliente) {
               final nombre = cliente['nombre']?.toString() ?? '';
               return TarjetaLista(
-                icono: CircleAvatar(
-                  radius: 21,
-                  backgroundColor: NexoColors.blueLight,
-                  child: Text(
-                    nombre.isNotEmpty ? nombre[0].toUpperCase() : '?',
-                    style: const TextStyle(color: NexoColors.primary, fontWeight: FontWeight.w700),
-                  ),
-                ),
+                icono: AvatarInicial(nombre),
                 titulo: nombre,
                 subtitulo: Text(
                   '${cliente['identificacion'] ?? '-'} · ${cliente['telefono'] ?? 'Sin teléfono'}',
                 ),
-                trailing: const Icon(Icons.chevron_right, color: NexoColors.textLight),
+                trailing: const Icon(LucideIcons.chevronRight, color: NexoColors.textLight),
                 onTap: () => _verCliente(cliente),
               );
             },

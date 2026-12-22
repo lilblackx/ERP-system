@@ -2,10 +2,9 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
-import 'app_gate.dart';
+import 'app.dart';
 import 'services/api_client.dart';
 import 'services/session.dart';
-import 'theme.dart';
 
 const _apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -20,21 +19,7 @@ void main() {
   runApp(
     ChangeNotifierProvider(
       create: (_) => Session(ApiClient(baseUrl: _apiBaseUrl))..initialize(),
-      child: const NexoErpApp(),
+      child: const NexoApp(),
     ),
   );
-}
-
-class NexoErpApp extends StatelessWidget {
-  const NexoErpApp({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'NexoERP Vendedores',
-      debugShowCheckedModeBanner: false,
-      theme: buildNexoTheme(),
-      home: const AppGate(),
-    );
-  }
 }

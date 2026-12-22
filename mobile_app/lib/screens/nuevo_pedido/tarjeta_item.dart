@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../../precios.dart';
 import '../../theme.dart';
@@ -28,147 +29,141 @@ class TarjetaItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final porCaja = unidadesPorCaja(item.producto);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 8, 6, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    return ShadCard(
+      padding: const EdgeInsets.fromLTRB(14, 8, 6, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  item.producto['nombre']?.toString() ?? '',
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                ),
+              ),
+              BotonIcono(icono: LucideIcons.trash2, etiqueta: 'Quitar', onPressed: onQuitar),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Row(
+              children: [
+                BotonCantidad(
+                  icono: LucideIcons.minus,
+                  etiqueta: 'Quitar una',
+                  onPressed: item.cantidadNumero > 1 ? onMenos : null,
+                ),
+                SizedBox(
+                  width: 64,
+                  child: ShadInput(
+                    controller: item.cantidad,
+                    textAlign: TextAlign.center,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
+                    onChanged: (_) => onCambio(),
+                  ),
+                ),
+                BotonCantidad(icono: LucideIcons.plus, etiqueta: 'Agregar una', onPressed: onMas),
+                const Spacer(),
+                OpcionFiltro(
+                  etiqueta: 'Und',
+                  elegida: item.tipoVenta == 'unidad',
+                  onTap: () => onTipo('unidad'),
+                ),
+                const SizedBox(width: 6),
+                OpcionFiltro(
+                  etiqueta: 'Caja',
+                  elegida: item.tipoVenta == 'bulto',
+                  habilitada: porCaja != null,
+                  onTap: () => onTipo('bulto'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final nivel in nivelesDeLista)
+                if (precioDeNivel(item.producto, nivel, item.tipoVenta) case final precioNivel?)
+                  OpcionFiltro(
+                    etiqueta: 'P${nivel.substring(7)} · ${dinero(precioNivel)}',
+                    elegida: item.nivelPrecio == nivel,
+                    onTap: () => onNivel(nivel),
+                  ),
+              OpcionFiltro(
+                etiqueta: 'Otro',
+                icono: item.esLibre ? null : LucideIcons.pencil,
+                elegida: item.esLibre,
+                onTap: () => onNivel(nivelLibre),
+              ),
+            ],
+          ),
+          if (item.esLibre)
+            Padding(
+              padding: const EdgeInsets.only(top: 10, right: 8),
+              child: ShadInputFormField(
+                id: 'precio_libre',
+                controller: item.precioLibre,
+                label: Text('Precio por ${item.tipoVenta == 'bulto' ? 'caja' : 'unidad'}'),
+                leading: const Text(r'$'),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                onChanged: (_) => onCambio(),
+              ),
+            ),
+          const SizedBox(height: 10),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Row(
               children: [
                 Expanded(
                   child: Text(
-                    item.producto['nombre']?.toString() ?? '',
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                    '${dinero(item.precio)} por ${item.tipoVenta == 'bulto' ? 'caja de ${cantidad(porCaja)}' : 'unidad'}',
+                    style: const TextStyle(color: NexoColors.textMuted, fontSize: 13),
                   ),
                 ),
-                IconButton(
-                  tooltip: 'Quitar',
-                  icon: const Icon(Icons.delete_outline, color: NexoColors.textMuted),
-                  onPressed: onQuitar,
-                ),
+                Text(dinero(item.total), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
               ],
             ),
+          ),
+          if (item.comision > 0)
             Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: Row(
-                children: [
-                  BotonCantidad(
-                    icono: Icons.remove,
-                    etiqueta: 'Quitar una',
-                    onPressed: item.cantidadNumero > 1 ? onMenos : null,
-                  ),
-                  SizedBox(
-                    width: 64,
-                    child: TextField(
-                      controller: item.cantidad,
-                      textAlign: TextAlign.center,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
-                      decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(vertical: 10)),
-                      onChanged: (_) => onCambio(),
-                    ),
-                  ),
-                  BotonCantidad(icono: Icons.add, etiqueta: 'Agregar una', onPressed: onMas),
-                  const Spacer(),
-                  SegmentedButton<String>(
-                    showSelectedIcon: false,
-                    segments: [
-                      const ButtonSegment(value: 'unidad', label: Text('Und')),
-                      ButtonSegment(value: 'bulto', label: const Text('Caja'), enabled: porCaja != null),
-                    ],
-                    selected: {item.tipoVenta},
-                    onSelectionChanged: (valor) => onTipo(valor.first),
-                  ),
-                ],
+              padding: const EdgeInsets.only(top: 6, right: 8),
+              child: AvisoPrecio(
+                icono: LucideIcons.trendingUp,
+                texto: 'Comisión estimada ${dinero(item.comision)}',
+                color: NexoColors.success,
+              ),
+            )
+          else if (item.bajoLista)
+            const Padding(
+              padding: EdgeInsets.only(top: 6, right: 8),
+              child: AvisoPrecio(
+                icono: LucideIcons.shieldCheck,
+                texto: 'Bajo el precio 1: requiere autorización al facturar y no genera comisión',
+                color: NexoColors.warning,
               ),
             ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final nivel in nivelesDeLista)
-                  if (precioDeNivel(item.producto, nivel, item.tipoVenta) case final precioNivel?)
-                    ChoiceChip(
-                      label: Text('P${nivel.substring(7)} · ${dinero(precioNivel)}'),
-                      selected: item.nivelPrecio == nivel,
-                      onSelected: (_) => onNivel(nivel),
-                    ),
-                ChoiceChip(
-                  avatar: item.esLibre ? null : const Icon(Icons.edit_outlined, size: 16),
-                  label: const Text('Otro'),
-                  selected: item.esLibre,
-                  onSelected: (_) => onNivel(nivelLibre),
-                ),
-              ],
-            ),
-            if (item.esLibre)
-              Padding(
-                padding: const EdgeInsets.only(top: 10, right: 8),
-                child: TextField(
-                  controller: item.precioLibre,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: InputDecoration(
-                    labelText: 'Precio por ${item.tipoVenta == 'bulto' ? 'caja' : 'unidad'}',
-                    prefixText: r'$ ',
-                    isDense: true,
-                  ),
-                  onChanged: (_) => onCambio(),
-                ),
-              ),
-            const SizedBox(height: 10),
+          if (item.excedeDisponible)
             Padding(
-              padding: const EdgeInsets.only(right: 8),
+              padding: const EdgeInsets.only(top: 8, right: 8),
               child: Row(
                 children: [
+                  const Icon(LucideIcons.triangleAlert, size: 18, color: NexoColors.warning),
+                  const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      '${dinero(item.precio)} por ${item.tipoVenta == 'bulto' ? 'caja de ${cantidad(porCaja)}' : 'unidad'}',
-                      style: const TextStyle(color: NexoColors.textMuted, fontSize: 13),
+                      'Pide ${cantidad(item.unidadesPedidas)} und y hay '
+                      '${cantidad(item.producto['disponible_unidades'])} disponibles',
+                      style: const TextStyle(color: NexoColors.warning, fontSize: 13),
                     ),
                   ),
-                  Text(dinero(item.total), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
                 ],
               ),
             ),
-            if (item.comision > 0)
-              Padding(
-                padding: const EdgeInsets.only(top: 6, right: 8),
-                child: AvisoPrecio(
-                  icono: Icons.trending_up,
-                  texto: 'Comisión estimada ${dinero(item.comision)}',
-                  color: NexoColors.success,
-                ),
-              )
-            else if (item.bajoLista)
-              const Padding(
-                padding: EdgeInsets.only(top: 6, right: 8),
-                child: AvisoPrecio(
-                  icono: Icons.verified_user_outlined,
-                  texto: 'Bajo el precio 1: requiere autorización al facturar y no genera comisión',
-                  color: NexoColors.warning,
-                ),
-              ),
-            if (item.excedeDisponible)
-              Padding(
-                padding: const EdgeInsets.only(top: 8, right: 8),
-                child: Row(
-                  children: [
-                    const Icon(Icons.warning_amber_rounded, size: 18, color: NexoColors.warning),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        'Pide ${cantidad(item.unidadesPedidas)} und y hay '
-                        '${cantidad(item.producto['disponible_unidades'])} disponibles',
-                        style: const TextStyle(color: NexoColors.warning, fontSize: 13),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
+        ],
       ),
     );
   }
@@ -209,14 +204,6 @@ class BotonCantidad extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return IconButton.filledTonal(
-      onPressed: onPressed,
-      tooltip: etiqueta,
-      icon: Icon(icono, size: 20),
-      style: IconButton.styleFrom(
-        backgroundColor: NexoColors.blueLight,
-        foregroundColor: NexoColors.primary,
-      ),
-    );
+    return BotonIcono(icono: icono, etiqueta: etiqueta, onPressed: onPressed, secundario: true);
   }
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../precios.dart';
 import '../theme.dart';
@@ -71,10 +72,11 @@ class EstadoChip extends StatelessWidget {
     final texto = (estado ?? '-').trim();
     final (fg, bg) = colores(texto);
     final etiqueta = texto.isEmpty ? '-' : texto[0].toUpperCase() + texto.substring(1).toLowerCase();
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(20)),
-      child: Text(etiqueta, style: TextStyle(color: fg, fontSize: 12, fontWeight: FontWeight.w600)),
+    return ShadBadge.secondary(
+      backgroundColor: bg,
+      hoverBackgroundColor: bg,
+      foregroundColor: fg,
+      child: Text(etiqueta),
     );
   }
 }
@@ -168,6 +170,53 @@ class IconoTarjeta extends StatelessWidget {
   }
 }
 
+/// Fila de una lista dentro de una tarjeta: icono, titulo, detalle y un valor a la derecha.
+class FilaLista extends StatelessWidget {
+  const FilaLista({super.key, this.leading, required this.title, this.subtitle, this.trailing, this.onTap});
+
+  final Widget? leading;
+  final Widget title;
+  final Widget? subtitle;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return ShadItem(
+      media: leading,
+      title: title,
+      description: subtitle,
+      actions: trailing,
+      onPressed: onTap,
+    );
+  }
+}
+
+/// Circulo con la inicial de un nombre, para clientes y usuarios.
+class AvatarInicial extends StatelessWidget {
+  const AvatarInicial(this.nombre,
+      {super.key, this.tamano = 42, this.fondo = NexoColors.blueLight, this.color = NexoColors.primary});
+
+  final String nombre;
+  final double tamano;
+  final Color fondo;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final texto = nombre.trim();
+    return ShadAvatar(
+      null,
+      size: Size.square(tamano),
+      backgroundColor: fondo,
+      placeholder: Text(
+        texto.isNotEmpty ? texto[0].toUpperCase() : '?',
+        style: TextStyle(color: color, fontWeight: FontWeight.w700),
+      ),
+    );
+  }
+}
+
 /// Mensaje centrado para listas vacias o con error. Se puede arrastrar (para el pull-to-refresh).
 class MensajeLista extends StatelessWidget {
   const MensajeLista({super.key, required this.icono, required this.texto, this.error = false, this.onReintentar});
@@ -193,10 +242,10 @@ class MensajeLista extends StatelessWidget {
         if (onReintentar != null) ...[
           const SizedBox(height: 16),
           Center(
-            child: OutlinedButton.icon(
+            child: ShadButton.outline(
               onPressed: onReintentar,
-              icon: const Icon(Icons.refresh),
-              label: const Text('Reintentar'),
+              leading: const Icon(LucideIcons.refreshCw),
+              child: const Text('Reintentar'),
             ),
           ),
         ],
@@ -235,27 +284,26 @@ class _CampoBusquedaState extends State<CampoBusqueda> {
 
   @override
   Widget build(BuildContext context) {
-    return TextField(
+    return ShadInput(
       controller: _controller,
       textInputAction: TextInputAction.search,
+      placeholder: Text(widget.hint),
+      leading: const Icon(LucideIcons.search),
       onChanged: _cambio,
       onSubmitted: (texto) {
         _espera?.cancel();
         widget.onBuscar(texto.trim());
       },
-      decoration: InputDecoration(
-        hintText: widget.hint,
-        prefixIcon: const Icon(Icons.search),
-        suffixIcon: _controller.text.isEmpty
-            ? null
-            : IconButton(
-                icon: const Icon(Icons.close),
-                onPressed: () {
-                  _controller.clear();
-                  _cambio('');
-                },
-              ),
-      ),
+      trailing: _controller.text.isEmpty
+          ? null
+          : ShadIconButton.ghost(
+              iconSize: 18,
+              icon: const Icon(LucideIcons.x),
+              onPressed: () {
+                _controller.clear();
+                _cambio('');
+              },
+            ),
     );
   }
 }
@@ -273,7 +321,7 @@ class ListaPaginada extends StatefulWidget {
     required this.itemBuilder,
     required this.filtro,
     required this.vacio,
-    this.iconoVacio = Icons.inbox_outlined,
+    this.iconoVacio = LucideIcons.inbox,
     this.padding = const EdgeInsets.fromLTRB(12, 4, 12, 96),
   });
 
@@ -364,7 +412,7 @@ class ListaPaginadaState extends State<ListaPaginada> {
       });
     } catch (error) {
       if (mounted && generacion == _generacion) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+        avisar(context, error.toString(), error: true);
       }
     } finally {
       if (mounted && generacion == _generacion) setState(() => _cargando = false);
@@ -377,7 +425,7 @@ class ListaPaginadaState extends State<ListaPaginada> {
     if (_primeraCarga) {
       contenido = const _EsqueletoLista();
     } else if (_error != null && _items.isEmpty) {
-      contenido = MensajeLista(icono: Icons.cloud_off_outlined, texto: _error!, error: true, onReintentar: recargar);
+      contenido = MensajeLista(icono: LucideIcons.cloudOff, texto: _error!, error: true, onReintentar: recargar);
     } else if (_items.isEmpty) {
       contenido = MensajeLista(icono: widget.iconoVacio, texto: widget.vacio);
     } else {
@@ -404,7 +452,7 @@ class ListaPaginadaState extends State<ListaPaginada> {
       children: [
         RefreshIndicator(onRefresh: recargar, child: contenido),
         if (_cargando && !_primeraCarga && _pagina <= 1)
-          const Positioned(top: 0, left: 0, right: 0, child: LinearProgressIndicator(minHeight: 2)),
+          const Positioned(top: 0, left: 0, right: 0, child: ShadProgress(minHeight: 3)),
       ],
     );
   }
@@ -426,22 +474,20 @@ class _EsqueletoLista extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
       itemCount: 6,
       separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (_, __) => Card(
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Row(
-            children: [
-              barra(42, 42),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [barra(160, 14), const SizedBox(height: 8), barra(110, 12)],
-                ),
+      itemBuilder: (_, __) => ShadCard(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            barra(42, 42),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [barra(160, 14), const SizedBox(height: 8), barra(110, 12)],
               ),
-              barra(56, 14),
-            ],
-          ),
+            ),
+            barra(56, 14),
+          ],
         ),
       ),
     );
@@ -467,41 +513,154 @@ class TarjetaLista extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
+    return ShadCard(
+      padding: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: [
-              icono,
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      titulo,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15, color: NexoColors.textDark),
-                    ),
-                    if (subtitulo != null) ...[
-                      const SizedBox(height: 3),
-                      DefaultTextStyle.merge(
-                        style: const TextStyle(color: NexoColors.textMuted, fontSize: 13),
-                        child: subtitulo!,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                icono,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        titulo,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15, color: NexoColors.textDark),
                       ),
+                      if (subtitulo != null) ...[
+                        const SizedBox(height: 3),
+                        DefaultTextStyle.merge(
+                          style: const TextStyle(color: NexoColors.textMuted, fontSize: 13),
+                          child: subtitulo!,
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
-              if (trailing != null) ...[const SizedBox(width: 8), trailing!],
-            ],
+                if (trailing != null) ...[const SizedBox(width: 8), trailing!],
+              ],
+            ),
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Aviso breve al pie de la pantalla (toast de shadcn). Con [error] sale en rojo.
+void avisar(BuildContext context, String texto, {bool error = false}) {
+  final aviso = error ? ShadToast.destructive(description: Text(texto)) : ShadToast(description: Text(texto));
+  ShadToaster.of(context).show(aviso);
+}
+
+/// Pregunta de si/no en un dialogo de shadcn. Devuelve true al aceptar y false (o null) al cancelar.
+/// Con [cancelar] nulo es solo un aviso con un boton; [descartable] false obliga a elegir un boton.
+Future<bool?> confirmar(
+  BuildContext context, {
+  required String titulo,
+  required String mensaje,
+  required String aceptar,
+  String? cancelar = 'Cancelar',
+  bool peligro = false,
+  bool descartable = true,
+}) {
+  return showShadDialog<bool>(
+    context: context,
+    barrierDismissible: descartable,
+    builder: (context) => ShadDialog.alert(
+      title: Text(titulo),
+      description: Text(mensaje),
+      actions: [
+        if (cancelar != null) ShadButton.outline(onPressed: () => Navigator.pop(context, false), child: Text(cancelar)),
+        peligro
+            ? ShadButton.destructive(onPressed: () => Navigator.pop(context, true), child: Text(aceptar))
+            : ShadButton(onPressed: () => Navigator.pop(context, true), child: Text(aceptar)),
+      ],
+    ),
+  );
+}
+
+/// Opcion de un grupo de filtros: la elegida se rellena y las demas quedan con borde.
+class OpcionFiltro extends StatelessWidget {
+  const OpcionFiltro({
+    super.key,
+    required this.etiqueta,
+    required this.elegida,
+    required this.onTap,
+    this.icono,
+    this.habilitada = true,
+  });
+
+  final String etiqueta;
+  final bool elegida;
+  final VoidCallback onTap;
+  final IconData? icono;
+  final bool habilitada;
+
+  @override
+  Widget build(BuildContext context) {
+    final texto = Text(etiqueta);
+    final alTocar = habilitada ? onTap : null;
+    final leading = icono == null ? null : Icon(icono, size: 16);
+    final esquema = ShadTheme.of(context).colorScheme;
+    return Semantics(
+      selected: elegida,
+      enabled: habilitada,
+      button: true,
+      excludeSemantics: true,
+      label: etiqueta,
+      onTap: alTocar,
+      // Las dos versiones llevan borde para que la elegida no cambie de tamano al tocarla.
+      child: elegida
+          ? ShadButton.outline(
+              size: ShadButtonSize.sm,
+              onPressed: alTocar,
+              leading: leading,
+              backgroundColor: esquema.secondary,
+              hoverBackgroundColor: esquema.secondary,
+              foregroundColor: esquema.secondaryForeground,
+              decoration: ShadDecoration(border: ShadBorder.all(color: esquema.primary)),
+              child: texto,
+            )
+          : ShadButton.outline(size: ShadButtonSize.sm, onPressed: alTocar, leading: leading, child: texto),
+    );
+  }
+}
+
+/// Boton de solo icono con su descripcion: la lee TalkBack y aparece al mantener pulsado.
+class BotonIcono extends StatelessWidget {
+  const BotonIcono({
+    super.key,
+    required this.icono,
+    required this.etiqueta,
+    required this.onPressed,
+    this.secundario = false,
+    this.tamano = 48,
+  });
+
+  final IconData icono;
+  final String etiqueta;
+  final VoidCallback? onPressed;
+  final bool secundario;
+  final double tamano;
+
+  @override
+  Widget build(BuildContext context) {
+    final icon = Icon(icono, size: 20);
+    return Tooltip(
+      message: etiqueta,
+      child: secundario
+          ? ShadIconButton.secondary(width: tamano, height: tamano, icon: icon, onPressed: onPressed)
+          : ShadIconButton.ghost(width: tamano, height: tamano, icon: icon, onPressed: onPressed),
     );
   }
 }

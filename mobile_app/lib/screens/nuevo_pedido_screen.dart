@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
@@ -113,21 +114,14 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
   }
 
   Future<bool> _reemplazarBorrador() async {
-    final reemplazar = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: const Text('Tiene un pedido sin enviar'),
-        content: const Text('Puede seguir con ese o descartarlo y empezar el nuevo.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Seguir con ese')),
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: NexoColors.danger),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Descartarlo'),
-          ),
-        ],
-      ),
+    final reemplazar = await confirmar(
+      context,
+      titulo: 'Tiene un pedido sin enviar',
+      mensaje: 'Puede seguir con ese o descartarlo y empezar el nuevo.',
+      cancelar: 'Seguir con ese',
+      aceptar: 'Descartarlo',
+      peligro: true,
+      descartable: false,
     );
     return reemplazar == true;
   }
@@ -251,36 +245,38 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
   }
 
   void _aviso(String texto) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(texto)));
+    avisar(context, texto);
   }
 
   Future<void> _agregarProductos() async {
     final catalogo = context.read<Session>().catalogo;
-    await showModalBottomSheet<void>(
+    await showShadSheet<void>(
       context: context,
-      isScrollControlled: true,
-      builder: (_) => SelectorBusqueda(
-        titulo: 'Agregar productos',
-        hint: 'Código o nombre del producto',
-        cargar: (buscar, pagina) => catalogo.inventario(buscar: buscar, pagina: pagina),
-        onElegir: _agregarProducto,
-        cuantos: () => _items.length,
-        itemBuilder: (producto) {
-          final disponible = numero(producto['disponible_unidades']) ?? 0;
-          final yaEsta = _items.any((item) => item.producto['id_producto'] == producto['id_producto']);
-          return (
-            producto['nombre']?.toString() ?? '',
-            '${producto['codigo'] ?? '-'} · ${disponible <= 0 ? 'Sin stock' : '${cantidad(disponible)} und disponibles'}',
-            yaEsta
-                ? const Icon(Icons.check_circle, color: NexoColors.success)
-                : Text(
-                    producto['precio_1'] == null ? 'Sin precio' : dinero(producto['precio_1']),
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-          );
-        },
+      side: ShadSheetSide.bottom,
+      builder: (_) => ShadSheet(
+        padding: EdgeInsets.zero,
+        isScrollControlled: true,
+        child: SelectorBusqueda(
+          titulo: 'Agregar productos',
+          hint: 'Código o nombre del producto',
+          cargar: (buscar, pagina) => catalogo.inventario(buscar: buscar, pagina: pagina),
+          onElegir: _agregarProducto,
+          cuantos: () => _items.length,
+          itemBuilder: (producto) {
+            final disponible = numero(producto['disponible_unidades']) ?? 0;
+            final yaEsta = _items.any((item) => item.producto['id_producto'] == producto['id_producto']);
+            return (
+              producto['nombre']?.toString() ?? '',
+              '${producto['codigo'] ?? '-'} · ${disponible <= 0 ? 'Sin stock' : '${cantidad(disponible)} und disponibles'}',
+              yaEsta
+                  ? const Icon(LucideIcons.circleCheck, color: NexoColors.success)
+                  : Text(
+                      producto['precio_1'] == null ? 'Sin precio' : dinero(producto['precio_1']),
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -367,8 +363,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
   Map<String, dynamic> _cuerpo() => {
         'id_cliente': _cliente!['id_cliente'],
         'condicion_pago': _condicionPago,
-        'observaciones':
-            _observacionesController.text.trim().isEmpty ? null : _observacionesController.text.trim(),
+        'observaciones': _observacionesController.text.trim().isEmpty ? null : _observacionesController.text.trim(),
         'id_cliente_local': _idClienteLocal,
         'items': _items
             .map(
@@ -387,19 +382,13 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
   /// Sin conexion: el pedido puede quedar en el telefono y enviarse solo cuando vuelva la senal.
   Future<void> _ofrecerGuardar(Map<String, dynamic> body, String mensaje) async {
     setState(() => _enviando = false);
-    final guardar = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('No se pudo enviar'),
-        content: Text(
-          '$mensaje\n\nPuede guardarlo para que se envíe cuando haya señal. El precio y el stock se confirman al '
+    final guardar = await confirmar(
+      context,
+      titulo: 'No se pudo enviar',
+      mensaje: '$mensaje\n\nPuede guardarlo para que se envíe cuando haya señal. El precio y el stock se confirman al '
           'enviarlo.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Seguir aquí')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Guardar y enviar luego')),
-        ],
-      ),
+      cancelar: 'Seguir aquí',
+      aceptar: 'Guardar y enviar luego',
     );
     if (guardar != true || !mounted) {
       if (mounted) setState(() => _error = mensaje);
@@ -419,16 +408,13 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
     await _olvidarBorrador();
     if (!mounted) return;
     setState(() => _enviando = false); // detras del aviso el boton no debe seguir girando
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: const Text('Ese pedido ya había llegado'),
-        content: Text(mensaje),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Ver mis pedidos')),
-        ],
-      ),
+    await confirmar(
+      context,
+      titulo: 'Ese pedido ya había llegado',
+      mensaje: mensaje,
+      aceptar: 'Ver mis pedidos',
+      cancelar: null,
+      descartable: false,
     );
     if (mounted) Navigator.of(context).pop(true);
   }
@@ -460,20 +446,13 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
 
   Future<bool> _confirmarSalida() async {
     if (_cliente == null && _items.isEmpty) return true;
-    final salir = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('¿Descartar el pedido?'),
-        content: const Text('Se pierde el cliente y los productos que eligió.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Seguir editando')),
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: NexoColors.danger),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Descartar'),
-          ),
-        ],
-      ),
+    final salir = await confirmar(
+      context,
+      titulo: '¿Descartar el pedido?',
+      mensaje: 'Se pierde el cliente y los productos que eligió.',
+      cancelar: 'Seguir editando',
+      aceptar: 'Descartar',
+      peligro: true,
     );
     return salir == true;
   }
@@ -503,24 +482,24 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
         body: _restaurando
             ? Center(child: _preguntando ? const SizedBox.shrink() : const CircularProgressIndicator())
             : Column(
-          children: [
-            if (_recuperado) _avisoRecuperado(),
-            IndicadorPasos(pasos: _pasos, actual: _paso, onTap: (paso) => paso < _paso ? _irA(paso) : null),
-            Expanded(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 220),
-                transitionBuilder: (child, animacion) => FadeTransition(
-                  opacity: animacion,
-                  child: SlideTransition(
-                    position: Tween(begin: const Offset(0.04, 0), end: Offset.zero).animate(animacion),
-                    child: child,
+                children: [
+                  if (_recuperado) _avisoRecuperado(),
+                  IndicadorPasos(pasos: _pasos, actual: _paso, onTap: (paso) => paso < _paso ? _irA(paso) : null),
+                  Expanded(
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 220),
+                      transitionBuilder: (child, animacion) => FadeTransition(
+                        opacity: animacion,
+                        child: SlideTransition(
+                          position: Tween(begin: const Offset(0.04, 0), end: Offset.zero).animate(animacion),
+                          child: child,
+                        ),
+                      ),
+                      child: KeyedSubtree(key: ValueKey(_paso), child: contenido),
+                    ),
                   ),
-                ),
-                child: KeyedSubtree(key: ValueKey(_paso), child: contenido),
+                ],
               ),
-            ),
-          ],
-        ),
         bottomNavigationBar: _paso == 0 ? null : _barraInferior(),
       ),
     );
@@ -532,10 +511,10 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
       padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
       child: Row(
         children: [
-          const Icon(Icons.restore, size: 20, color: NexoColors.primary),
+          const Icon(LucideIcons.history, size: 20, color: NexoColors.primary),
           const SizedBox(width: 8),
           const Expanded(child: Text('Se recuperó el pedido sin enviar', style: TextStyle(fontSize: 13))),
-          TextButton(onPressed: _enviando ? null : _empezarDeNuevo, child: const Text('Empezar de nuevo')),
+          ShadButton.link(onPressed: _enviando ? null : _empezarDeNuevo, child: const Text('Empezar de nuevo')),
         ],
       ),
     );
@@ -556,20 +535,20 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
           child: ListaPaginada(
             filtro: _buscarCliente,
             vacio: 'Ningún cliente coincide',
-            iconoVacio: Icons.people_outline,
+            iconoVacio: LucideIcons.users,
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
             cargar: (pagina) => catalogo.clientes(buscar: _buscarCliente, pagina: pagina),
             itemBuilder: (context, cliente) {
               final elegido = _cliente?['id_cliente'] == cliente['id_cliente'];
               return TarjetaLista(
                 icono: IconoTarjeta(
-                  elegido ? Icons.check : Icons.storefront_outlined,
+                  elegido ? LucideIcons.check : LucideIcons.store,
                   color: elegido ? Colors.white : NexoColors.primary,
                   fondo: elegido ? NexoColors.primary : NexoColors.blueLight,
                 ),
                 titulo: cliente['nombre']?.toString() ?? '',
                 subtitulo: Text('${cliente['identificacion'] ?? '-'} · ${cliente['telefono'] ?? 'Sin teléfono'}'),
-                trailing: const Icon(Icons.chevron_right, color: NexoColors.textLight),
+                trailing: const Icon(LucideIcons.chevronRight, color: NexoColors.textLight),
                 onTap: () {
                   _actualizar(() {
                     if (_cliente?['id_cliente'] != cliente['id_cliente']) _cuenta = null;
@@ -589,7 +568,8 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
 
   Widget _tarjetaCliente() {
     final cliente = _cliente!;
-    return Card(
+    return ShadCard(
+      padding: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () => _irA(0),
@@ -597,7 +577,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
           padding: const EdgeInsets.all(14),
           child: Row(
             children: [
-              const IconoTarjeta(Icons.storefront_outlined),
+              const IconoTarjeta(LucideIcons.store),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -629,53 +609,58 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
       children: [
         AvisoCuenta(cuenta: _cuenta, total: _total, aCredito: _condicionPago == 'credito'),
         TituloSeccion(
-            'Productos${_items.isEmpty ? '' : ' (${_items.length})'}',
-            trailing: TextButton.icon(
-              onPressed: _agregarProductos,
-              icon: const Icon(Icons.add, size: 18),
-              label: const Text('Agregar'),
-            ),
+          'Productos${_items.isEmpty ? '' : ' (${_items.length})'}',
+          trailing: ShadButton.ghost(
+            size: ShadButtonSize.sm,
+            onPressed: _agregarProductos,
+            leading: const Icon(LucideIcons.plus, size: 18),
+            child: const Text('Agregar'),
           ),
-          if (_items.isEmpty)
-            Card(
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: _agregarProductos,
-                child: const Padding(
+        ),
+        if (_items.isEmpty)
+          ShadCard(
+            padding: EdgeInsets.zero,
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: _agregarProductos,
+              child: const SizedBox(
+                width: double.infinity,
+                child: Padding(
                   padding: EdgeInsets.symmetric(vertical: 28),
                   child: Column(
                     children: [
-                      Icon(Icons.add_shopping_cart, size: 36, color: NexoColors.textLight),
+                      Icon(LucideIcons.shoppingCart, size: 36, color: NexoColors.textLight),
                       SizedBox(height: 8),
                       Text('Toque para agregar productos', style: TextStyle(color: NexoColors.textMuted)),
                     ],
                   ),
                 ),
               ),
-            )
-          else
-            for (final item in _items) ...[
-              TarjetaItem(
-                item: item,
-                onMenos: () => _cambiarCantidad(item, -1),
-                onMas: () => _cambiarCantidad(item, 1),
-                onCambio: () => _actualizar(() {}),
-                onTipo: (tipo) => _actualizar(() {
-                  item.tipoVenta = tipo;
-                  // Un libre escrito por caja no vale por unidad (ni al reves): se vuelve a partir del precio 1.
-                  if (item.esLibre) item.precargarLibre();
-                }),
-                onNivel: (nivel) => _actualizar(() {
-                  if (nivel == nivelLibre && !item.esLibre) item.precargarLibre();
-                  item.nivelPrecio = nivel;
-                }),
-                onQuitar: () {
-                  _actualizar(() => _items.remove(item));
-                  WidgetsBinding.instance.addPostFrameCallback((_) => item.dispose());
-                },
-              ),
-              const SizedBox(height: 8),
-            ],
+            ),
+          )
+        else
+          for (final item in _items) ...[
+            TarjetaItem(
+              item: item,
+              onMenos: () => _cambiarCantidad(item, -1),
+              onMas: () => _cambiarCantidad(item, 1),
+              onCambio: () => _actualizar(() {}),
+              onTipo: (tipo) => _actualizar(() {
+                item.tipoVenta = tipo;
+                // Un libre escrito por caja no vale por unidad (ni al reves): se vuelve a partir del precio 1.
+                if (item.esLibre) item.precargarLibre();
+              }),
+              onNivel: (nivel) => _actualizar(() {
+                if (nivel == nivelLibre && !item.esLibre) item.precargarLibre();
+                item.nivelPrecio = nivel;
+              }),
+              onQuitar: () {
+                _actualizar(() => _items.remove(item));
+                WidgetsBinding.instance.addPostFrameCallback((_) => item.dispose());
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
       ],
     );
   }
@@ -689,15 +674,15 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
         _tarjetaCliente(),
         TituloSeccion(
           'Productos (${_items.length})',
-          trailing: TextButton(onPressed: () => _irA(1), child: const Text('Editar')),
+          trailing: ShadButton.ghost(size: ShadButtonSize.sm, onPressed: () => _irA(1), child: const Text('Editar')),
         ),
-        Card(
+        ShadCard(
+          padding: EdgeInsets.zero,
           child: Column(
             children: [
               for (var i = 0; i < _items.length; i++) ...[
-                if (i > 0) const Divider(indent: 16, endIndent: 16),
-                ListTile(
-                  dense: true,
+                if (i > 0) const ShadSeparator.horizontal(margin: EdgeInsets.symmetric(horizontal: 16)),
+                FilaLista(
                   title: Text(
                     _items[i].producto['nombre']?.toString() ?? '',
                     style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 14),
@@ -713,9 +698,9 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
           ),
         ),
         if (_comision > 0 || _items.any((item) => item.bajoLista))
-          Card(
-            margin: const EdgeInsets.only(top: 8),
-            child: Padding(
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: ShadCard(
               padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -723,7 +708,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                   if (_comision > 0) FilaDato.texto('Comisión estimada', dinero(_comision), destacado: true),
                   if (_items.any((item) => item.bajoLista))
                     const AvisoPrecio(
-                      icono: Icons.verified_user_outlined,
+                      icono: LucideIcons.shieldCheck,
                       texto: 'Hay productos bajo el precio 1: al facturar, la oficina necesita autorización '
                           'de un supervisor y esas líneas no generan comisión.',
                       color: NexoColors.warning,
@@ -733,18 +718,27 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
             ),
           ),
         const TituloSeccion('Condición de pago'),
-        SegmentedButton<String>(
-          segments: [
-            const ButtonSegment(value: 'contado', label: Text('Contado'), icon: Icon(Icons.payments_outlined)),
-            ButtonSegment(
-              value: 'credito',
-              label: const Text('Crédito'),
-              icon: const Icon(Icons.schedule),
-              enabled: aCredito,
+        Row(
+          children: [
+            Expanded(
+              child: OpcionFiltro(
+                etiqueta: 'Contado',
+                icono: LucideIcons.banknote,
+                elegida: _condicionPago == 'contado',
+                onTap: () => _actualizar(() => _condicionPago = 'contado'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OpcionFiltro(
+                etiqueta: 'Crédito',
+                icono: LucideIcons.clock,
+                elegida: _condicionPago == 'credito',
+                habilitada: aCredito,
+                onTap: () => _actualizar(() => _condicionPago = 'credito'),
+              ),
             ),
           ],
-          selected: {_condicionPago},
-          onSelectionChanged: (valor) => _actualizar(() => _condicionPago = valor.first),
         ),
         if (!aCredito)
           const Padding(
@@ -756,11 +750,11 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
           ),
         AvisoCuenta(cuenta: _cuenta, total: _total, aCredito: _condicionPago == 'credito'),
         const TituloSeccion('Observaciones'),
-        TextField(
+        ShadTextarea(
           controller: _observacionesController,
-          maxLines: 3,
           maxLength: 255,
-          decoration: const InputDecoration(hintText: 'Opcional'),
+          minHeight: 80,
+          placeholder: const Text('Opcional'),
         ),
         if (_error != null)
           Container(
@@ -769,7 +763,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
             decoration: BoxDecoration(color: NexoColors.dangerBg, borderRadius: BorderRadius.circular(10)),
             child: Row(
               children: [
-                const Icon(Icons.error_outline, color: NexoColors.danger),
+                const Icon(LucideIcons.circleAlert, color: NexoColors.danger),
                 const SizedBox(width: 8),
                 Expanded(child: Text(_error!, style: const TextStyle(color: NexoColors.danger))),
               ],
@@ -809,22 +803,21 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
             const SizedBox(width: 16),
             Expanded(
               child: ultimo
-                  ? FilledButton.icon(
+                  ? ShadButton(
                       onPressed: _enviando ? null : _enviar,
-                      icon: _enviando
+                      leading: _enviando
                           ? const SizedBox(
                               width: 18,
                               height: 18,
                               child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                             )
-                          : const Icon(Icons.send),
-                      label: Text(_enviando ? 'Enviando...' : 'Enviar pedido'),
+                          : const Icon(LucideIcons.send, size: 18),
+                      child: Text(_enviando ? 'Enviando...' : 'Enviar pedido'),
                     )
-                  : FilledButton.icon(
+                  : ShadButton(
                       onPressed: () => _irA(_paso + 1),
-                      iconAlignment: IconAlignment.end,
-                      icon: const Icon(Icons.arrow_forward),
-                      label: const Text('Continuar'),
+                      trailing: const Icon(LucideIcons.arrowRight, size: 18),
+                      child: const Text('Continuar'),
                     ),
             ),
           ],

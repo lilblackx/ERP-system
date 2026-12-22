@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../services/session.dart';
@@ -61,9 +62,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     final enviados = await context.read<Session>().pendientes.enviar();
     if (!mounted || enviados == 0) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(enviados == 1 ? 'Se envió un pedido pendiente' : 'Se enviaron $enviados pedidos pendientes')),
-    );
+    avisar(context, enviados == 1 ? 'Se envió un pedido pendiente' : 'Se enviaron $enviados pedidos pendientes');
     unawaited(_pedidosKey.currentState?.recargar());
   }
 
@@ -81,23 +80,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   /// Los datos ya llegaron al iniciar sesion (o al validar la sesion guardada): no hace falta otra llamada al servidor.
-  void _verPerfil() {
+  void _verCuenta() {
     final perfil = context.read<Session>().user ?? {};
-    showModalBottomSheet<void>(
+    showShadSheet<void>(
       context: context,
-      builder: (context) => SafeArea(
+      side: ShadSheetSide.bottom,
+      builder: (sheetContext) => ShadSheet(
+        title: const Text('Mi perfil'),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          padding: const EdgeInsets.only(top: 12),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('Mi perfil', style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 12),
               FilaDato.texto('Usuario', perfil['usuario']),
               FilaDato.texto('Nombre', perfil['nombre']),
               FilaDato.texto('Rol', perfil['rol'] ?? '-'),
               FilaDato.texto('Vendedor', perfil['vendedor']?['nombre'] ?? '-'),
+              const SizedBox(height: 16),
+              ShadButton.outline(
+                leading: const Icon(LucideIcons.logOut, size: 18),
+                onPressed: () async {
+                  Navigator.of(sheetContext).pop();
+                  await context.read<Session>().logout();
+                },
+                child: const Text('Cerrar sesión'),
+              ),
             ],
           ),
         ),
@@ -125,10 +133,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final session = context.watch<Session>();
     final usuario = session.user ?? {};
     final nombre = usuario['nombre']?.toString() ?? 'Vendedor';
-    final vendedor = usuario['vendedor'] is Map
-        ? usuario['vendedor']['nombre']?.toString()
-        : usuario['vendedor']?.toString();
-    final inicial = nombre.isNotEmpty ? nombre[0].toUpperCase() : 'V';
+    final vendedor =
+        usuario['vendedor'] is Map ? usuario['vendedor']['nombre']?.toString() : usuario['vendedor']?.toString();
 
     return Scaffold(
       appBar: AppBar(
@@ -150,31 +156,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ],
         ),
         actions: [
-          PopupMenuButton<String>(
-            tooltip: 'Cuenta',
-            offset: const Offset(0, 48),
-            icon: CircleAvatar(
-              radius: 16,
-              backgroundColor: NexoColors.primaryLight,
-              child: Text(inicial, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+          Tooltip(
+            message: 'Cuenta',
+            child: Semantics(
+              button: true,
+              label: 'Cuenta',
+              child: InkResponse(
+                onTap: _verCuenta,
+                radius: 24,
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: AvatarInicial(nombre, tamano: 32, fondo: NexoColors.primaryLight, color: Colors.white),
+                ),
+              ),
             ),
-            onSelected: (value) async {
-              if (value == 'perfil') {
-                _verPerfil();
-              } else if (value == 'salir') {
-                await context.read<Session>().logout();
-              }
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                value: 'perfil',
-                child: ListTile(leading: Icon(Icons.person_outline), title: Text('Mi perfil')),
-              ),
-              PopupMenuItem(
-                value: 'salir',
-                child: ListTile(leading: Icon(Icons.logout), title: Text('Cerrar sesión')),
-              ),
-            ],
           ),
           const SizedBox(width: 4),
         ],
@@ -213,38 +208,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           }),
           destinations: const [
             NavigationDestination(
-              icon: Icon(Icons.receipt_long_outlined),
-              selectedIcon: Icon(Icons.receipt_long),
+              icon: Icon(LucideIcons.receiptText),
               label: 'Pedidos',
             ),
             NavigationDestination(
-              icon: Icon(Icons.people_outline),
-              selectedIcon: Icon(Icons.people),
+              icon: Icon(LucideIcons.users),
               label: 'Clientes',
             ),
             NavigationDestination(
-              icon: Icon(Icons.inventory_2_outlined),
-              selectedIcon: Icon(Icons.inventory_2),
+              icon: Icon(LucideIcons.package),
               label: 'Inventario',
             ),
             NavigationDestination(
-              icon: Icon(Icons.description_outlined),
-              selectedIcon: Icon(Icons.description),
+              icon: Icon(LucideIcons.fileText),
               label: 'Facturas',
             ),
             NavigationDestination(
-              icon: Icon(Icons.insights_outlined),
-              selectedIcon: Icon(Icons.insights),
+              icon: Icon(LucideIcons.chartLine),
               label: 'Reportes',
             ),
           ],
         ),
       ),
       floatingActionButton: _index == 0
-          ? FloatingActionButton.extended(
+          ? ShadButton(
               onPressed: () => _nuevoPedido(),
-              icon: const Icon(Icons.add_shopping_cart),
-              label: const Text('Nuevo pedido'),
+              leading: const Icon(LucideIcons.shoppingCart, size: 18),
+              child: const Text('Nuevo pedido'),
             )
           : null,
     );

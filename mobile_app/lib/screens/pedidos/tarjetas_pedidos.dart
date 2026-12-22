@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../../services/cola_pedidos.dart';
 import '../../theme.dart';
@@ -32,9 +33,9 @@ class TarjetaResumen extends StatelessWidget {
             ],
           ),
         );
-    return Card(
-      margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-      child: Padding(
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+      child: ShadCard(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
         child: Row(
           children: [
@@ -61,20 +62,19 @@ class AvisoCambios extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-      color: NexoColors.infoBg,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 8, 4),
-        child: Column(
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+      child: ShadAlert(
+        icon: const Icon(LucideIcons.bell),
+        title: const Text('Novedades en sus pedidos'),
+        description: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Novedades en sus pedidos', style: TextStyle(fontWeight: FontWeight.w700)),
             for (final cambio in cambios.take(4)) Text(cambio),
             if (cambios.length > 4) Text('y ${cambios.length - 4} más'),
             Align(
               alignment: Alignment.centerRight,
-              child: TextButton(onPressed: onEntendido, child: const Text('Entendido')),
+              child: ShadButton.ghost(size: ShadButtonSize.sm, onPressed: onEntendido, child: const Text('Entendido')),
             ),
           ],
         ),
@@ -91,33 +91,25 @@ class TarjetaPendientes extends StatelessWidget {
   final VoidCallback onEnviar;
 
   Future<void> _quitar(BuildContext context, PedidoPendiente pedido) async {
-    final quitar = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('¿Quitar este pedido?'),
-        content: Text(
-          pedido.yaLlego
-              ? 'El servidor ya tiene una versión de este pedido: revísela en la lista.'
-              : 'No se ha enviado: si lo quita, se pierde.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancelar')),
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: NexoColors.danger),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Quitar'),
-          ),
-        ],
-      ),
+    final quitar = await confirmar(
+      context,
+      titulo: '¿Quitar este pedido?',
+      mensaje: pedido.yaLlego
+          ? 'El servidor ya tiene una versión de este pedido: revísela en la lista.'
+          : 'No se ha enviado: si lo quita, se pierde.',
+      aceptar: 'Quitar',
+      peligro: true,
     );
     if (quitar == true) await cola.quitar(pedido.id);
   }
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-      color: NexoColors.warningBg,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+      child: ShadCard(
+      padding: EdgeInsets.zero,
+      backgroundColor: ShadTheme.of(context).colorScheme.warningBg,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 220),
         child: ListView(
@@ -132,7 +124,7 @@ class TarjetaPendientes extends StatelessWidget {
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),
-                TextButton(
+                ShadButton.link(
                   onPressed: cola.enviando ? null : onEnviar,
                   child: Text(cola.enviando ? 'Enviando...' : 'Enviar ahora'),
                 ),
@@ -151,15 +143,21 @@ class TarjetaPendientes extends StatelessWidget {
                       ],
                     ),
                   ),
-                  IconButton(
-                    tooltip: 'Quitar de pendientes',
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () => _quitar(context, pedido),
+                  Semantics(
+                    label: 'Quitar de pendientes',
+                    button: true,
+                    excludeSemantics: true,
+                    onTap: () => _quitar(context, pedido),
+                    child: ShadIconButton.ghost(
+                      icon: const Icon(LucideIcons.trash2),
+                      onPressed: () => _quitar(context, pedido),
+                    ),
                   ),
                 ],
               ),
           ],
         ),
+      ),
       ),
     );
   }

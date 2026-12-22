@@ -67,7 +67,7 @@ Verificado con `pytest` (165 pruebas de la API y pedidos), `flutter test` (51 pr
 23. [ ] **Visitas y ruta del día:** clientes a visitar, check-in con GPS y notas.
 24. [ ] **Compartir el pedido como PDF o imagen** por WhatsApp (hoy solo se comparte el PDF de la factura).
 25. [ ] **Cotizaciones:** un pedido que no reserva stock y se convierte en pedido al confirmar el cliente.
-26. [ ] **Modo oscuro** y diseño para tabletas.
+26. [ ] **Modo oscuro** y diseño para tabletas. *2026-12-22: con shadcn_ui el modo oscuro es definir un segundo `ShadColorScheme` en `theme.dart`; falta decidir la paleta.*
 27. [ ] **Aviso de versión nueva** y reporte de fallos (Crashlytics). *Parcial 2026-12-21: el servidor puede exigir versión mínima (`API_MOVIL_VERSION_MINIMA`). Falta el reporte de fallos.*
 
 ## G. UX / UI (análisis del 2026-12-09, hecho leyendo el código; falta verificar en el teléfono)
@@ -92,7 +92,7 @@ Contrastes medidos con la regla WCAG AA (4.5:1 para texto normal).
 38. [ ] **Reportes: gráfico de barras no navegable.** Solo responde al toque o arrastre; no tiene ejes con montos ni equivalente para lector de pantalla. Añadir eje con el máximo y descripción en texto.
 39. [ ] **Detalle de factura:** el botón de PDF está fijo abajo y no hay acción para la factura (por ejemplo, compartir por WhatsApp directo). Revisar que no tape el último producto en pantallas pequeñas.
 40. [ ] **Recuperar clave:** las reglas de la clave nueva se muestran en texto de 12 px, sin validación en vivo; el error llega solo al enviar. Mostrar checklist que se marca al escribir, y botón de mostrar/ocultar clave (el login ya lo tiene).
-41. [ ] **Recuperar clave: sangría rota** en `recuperar_clave_screen.dart` (`child: Card(` con `child: Padding` mal indentado). Pasar `dart format`.
+41. [x] **Recuperar clave: sangría rota** en `recuperar_clave_screen.dart`. *Hecho 2026-12-22: la pantalla se reescribió con shadcn_ui y se formateó (sección I).*
 
 **Consistencia visual y textos**
 
@@ -132,6 +132,17 @@ Bien en el teléfono: Pedidos, Clientes, Inventario y Facturas cargan con datos 
 - [x] "Disponible" descuenta el stock mínimo; detalle de factura con subtotales, IVA, descuento y saldo.
 - [x] API: `/docs` cerrado (se abre con `API_MOVIL_DOCS=1`), mensajes de validación en texto, máximo 200 productos por pedido, `GET /api/movil/estado`, y recuperar clave ya no revela si un usuario existe.
 - [x] El buscador de productos queda abierto para agregar varios y carga más al bajar.
+
+## I. Migración a shadcn_ui (2026-12-22)
+
+Toda la interfaz pasó de Material 3 a `shadcn_ui` 0.61 con iconos Lucide; la paleta `NexoColors` se conserva.
+
+- `lib/app.dart` monta `ShadApp.custom` con un `MaterialApp` dentro (así siguen Scaffold, AppBar, NavigationBar, Navigator y ScaffoldMessenger). `lib/theme.dart` define `buildShadTheme()` y `ajustarMaterial()`.
+- Componentes propios en `lib/widgets/comunes.dart`: `avisar` (toast), `confirmar` (diálogo), `OpcionFiltro`, `BotonIcono`, `FilaLista`, `AvatarInicial`.
+- Siguen siendo Material: Scaffold, AppBar, barra de navegación inferior, spinners y el arrastrar para refrescar (shadcn no tiene equivalentes).
+- La fuente pasa a ser Geist (la de shadcn_ui). En los tests hay que cargarla (`test/helpers/fuentes.dart`, `setUpAll(cargarFuentes)`); sin eso el texto se mide con cuadrados anchos y se desborda.
+- **Costo:** 20 dependencias nuevas y un APK más grande. `shadcn_ui` es 0.x: el `^0.61.2` solo admite parches; revisar cambios al subir de versión.
+- Verificado en emulador (login, pedidos, clientes, reportes, nuevo pedido en 3 pasos, perfil, diálogos). **Falta** verlo en el teléfono real.
 
 ## Orden sugerido
 

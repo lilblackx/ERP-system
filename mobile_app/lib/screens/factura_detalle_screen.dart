@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../precios.dart';
@@ -49,7 +50,7 @@ class _FacturaDetalleScreenState extends State<FacturaDetalleScreen> {
 
     Widget cuerpo;
     if (_error != null) {
-      cuerpo = MensajeLista(icono: Icons.cloud_off_outlined, texto: _error!, error: true, onReintentar: _cargar);
+      cuerpo = MensajeLista(icono: LucideIcons.cloudOff, texto: _error!, error: true, onReintentar: _cargar);
     } else if (factura == null) {
       cuerpo = const Center(child: CircularProgressIndicator());
     } else {
@@ -59,7 +60,8 @@ class _FacturaDetalleScreenState extends State<FacturaDetalleScreen> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
           children: [
-            Card(
+            ShadCard(
+              padding: EdgeInsets.zero,
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
@@ -70,7 +72,7 @@ class _FacturaDetalleScreenState extends State<FacturaDetalleScreen> {
                         Expanded(
                           child: Text(
                             factura['cliente']?.toString() ?? '',
-                            style: Theme.of(context).textTheme.titleMedium,
+                            style: ShadTheme.of(context).textTheme.large,
                           ),
                         ),
                         EstadoChip(factura['estado']?.toString()),
@@ -80,7 +82,7 @@ class _FacturaDetalleScreenState extends State<FacturaDetalleScreen> {
                     FilaDato.texto('Fecha de emisión', fecha(factura['fecha_emision'])),
                     FilaDato.texto('Vendedor', factura['vendedor'] ?? '-'),
                     FilaDato.texto('Condición de pago', factura['condicion_pago'] ?? '-'),
-                    const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Divider()),
+                    const ShadSeparator.horizontal(margin: EdgeInsets.symmetric(vertical: 6)),
                     if (factura['estado']?.toString().toUpperCase() != 'ANULADA' && factura['subtotal'] != null) ...[
                       FilaDato.texto('Subtotal', dinero(factura['subtotal'])),
                       if (_monto(factura['descuento']) > 0)
@@ -89,7 +91,8 @@ class _FacturaDetalleScreenState extends State<FacturaDetalleScreen> {
                     ],
                     FilaDato.texto('Total', dinero(factura['total']), destacado: true),
                     if (_monto(factura['tasa_bcv']) > 0)
-                      FilaDato.texto('En bolívares (BCV)', bolivares(_monto(factura['total']) * _monto(factura['tasa_bcv']))),
+                      FilaDato.texto(
+                          'En bolívares (BCV)', bolivares(_monto(factura['total']) * _monto(factura['tasa_bcv']))),
                     if (factura['saldo_pendiente'] != null && _monto(factura['saldo_pendiente']) > 0)
                       FilaDato.texto('Saldo pendiente', dinero(factura['saldo_pendiente'])),
                   ],
@@ -97,12 +100,13 @@ class _FacturaDetalleScreenState extends State<FacturaDetalleScreen> {
               ),
             ),
             TituloSeccion('Productos (${detalles.length})'),
-            Card(
+            ShadCard(
+              padding: EdgeInsets.zero,
               child: Column(
                 children: [
                   for (var i = 0; i < detalles.length; i++) ...[
-                    if (i > 0) const Divider(indent: 16, endIndent: 16),
-                    ListTile(
+                    if (i > 0) const ShadSeparator.horizontal(margin: EdgeInsets.symmetric(horizontal: 16)),
+                    FilaLista(
                       title: Text(
                         detalles[i]['nombre']?.toString() ?? '',
                         style: const TextStyle(fontWeight: FontWeight.w500),
@@ -124,14 +128,15 @@ class _FacturaDetalleScreenState extends State<FacturaDetalleScreen> {
             ),
             if (pagos.isNotEmpty) ...[
               const TituloSeccion('Pagos'),
-              Card(
+              ShadCard(
+                padding: EdgeInsets.zero,
                 child: Column(
                   children: [
                     for (var i = 0; i < pagos.length; i++) ...[
-                      if (i > 0) const Divider(indent: 16, endIndent: 16),
-                      ListTile(
+                      if (i > 0) const ShadSeparator.horizontal(margin: EdgeInsets.symmetric(horizontal: 16)),
+                      FilaLista(
                         leading: const IconoTarjeta(
-                          Icons.payments_outlined,
+                          LucideIcons.banknote,
                           color: NexoColors.success,
                           fondo: NexoColors.successBg,
                         ),
@@ -161,10 +166,10 @@ class _FacturaDetalleScreenState extends State<FacturaDetalleScreen> {
           : SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                child: FilledButton.icon(
+                child: ShadButton(
                   onPressed: () => _abrirPdf(numero),
-                  icon: const Icon(Icons.picture_as_pdf_outlined),
-                  label: const Text('Ver PDF · compartir o descargar'),
+                  leading: const Icon(LucideIcons.fileText, size: 18),
+                  child: const Text('Ver PDF · compartir o descargar'),
                 ),
               ),
             ),

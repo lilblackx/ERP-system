@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../../precios.dart';
 import '../../theme.dart';
@@ -23,22 +24,22 @@ class AvisoCuenta extends StatelessWidget {
     final disponible = numero(datos['disponible']);
     final excede = aCredito && disponible != null && total > disponible;
     if (vencidas == 0 && !excede) return const SizedBox.shrink();
-    return Card(
-      margin: const EdgeInsets.only(top: 8),
-      child: Padding(
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: ShadCard(
         padding: const EdgeInsets.all(12),
         child: Column(
           children: [
             if (vencidas > 0)
               AvisoPrecio(
-                icono: Icons.event_busy_outlined,
+                icono: LucideIcons.calendarX,
                 texto: 'El cliente tiene $vencidas ${vencidas == 1 ? 'factura vencida' : 'facturas vencidas'}: a '
                     'crédito, la oficina necesita autorización.',
                 color: NexoColors.danger,
               ),
             if (excede)
               AvisoPrecio(
-                icono: Icons.credit_card_off_outlined,
+                icono: LucideIcons.creditCard,
                 texto: 'El pedido supera el crédito disponible del cliente (${dinero(disponible)}).',
                 color: NexoColors.warning,
               ),

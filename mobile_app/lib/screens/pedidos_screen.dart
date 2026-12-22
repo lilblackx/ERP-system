@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../services/api_client.dart';
@@ -83,7 +84,8 @@ class PedidosScreenState extends State<PedidosScreen> {
               ? const SizedBox.shrink()
               : TarjetaPendientes(cola: cola, onEnviar: widget.onEnviarPendientes ?? () => cola.enviar()),
         ),
-        if (_cambios.isNotEmpty) AvisoCambios(cambios: _cambios, onEntendido: () => setState(() => _cambios = const [])),
+        if (_cambios.isNotEmpty)
+          AvisoCambios(cambios: _cambios, onEntendido: () => setState(() => _cambios = const [])),
         SizedBox(
           height: 56,
           child: ListView.separated(
@@ -93,10 +95,10 @@ class PedidosScreenState extends State<PedidosScreen> {
             separatorBuilder: (_, __) => const SizedBox(width: 8),
             itemBuilder: (_, index) {
               final (valor, etiqueta) = _estados[index];
-              return ChoiceChip(
-                label: Text(etiqueta),
-                selected: _estado == valor,
-                onSelected: (_) => setState(() => _estado = valor),
+              return OpcionFiltro(
+                etiqueta: etiqueta,
+                elegida: _estado == valor,
+                onTap: () => setState(() => _estado = valor),
               );
             },
           ),
@@ -106,10 +108,10 @@ class PedidosScreenState extends State<PedidosScreen> {
             key: _listaKey,
             filtro: _estado,
             vacio: 'No hay pedidos',
-            iconoVacio: Icons.receipt_long_outlined,
+            iconoVacio: LucideIcons.receiptText,
             cargar: _cargar,
             itemBuilder: (context, pedido) => TarjetaLista(
-              icono: const IconoTarjeta(Icons.receipt_long_outlined),
+              icono: const IconoTarjeta(LucideIcons.receiptText),
               titulo: pedido['cliente']?['nombre']?.toString() ?? '',
               subtitulo: Text('${pedido['numero'] ?? ''} · ${fecha(pedido['fecha_creacion'])}'),
               trailing: Column(

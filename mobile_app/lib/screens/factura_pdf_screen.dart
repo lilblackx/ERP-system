@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:printing/printing.dart';
 import 'package:provider/provider.dart';
 
@@ -83,7 +84,7 @@ class _FacturaPdfScreenState extends State<FacturaPdfScreen> {
 
   void _avisar(String mensaje) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(mensaje)));
+    avisar(context, mensaje);
   }
 
   @override
@@ -92,7 +93,7 @@ class _FacturaPdfScreenState extends State<FacturaPdfScreen> {
 
     Widget cuerpo;
     if (_error != null) {
-      cuerpo = MensajeLista(icono: Icons.cloud_off_outlined, texto: _error!, error: true, onReintentar: _cargar);
+      cuerpo = MensajeLista(icono: LucideIcons.cloudOff, texto: _error!, error: true, onReintentar: _cargar);
     } else if (pdf == null) {
       cuerpo = const Center(child: CircularProgressIndicator());
     } else {
@@ -106,7 +107,7 @@ class _FacturaPdfScreenState extends State<FacturaPdfScreen> {
         scrollViewDecoration: const BoxDecoration(color: NexoColors.contentBg),
         loadingWidget: const Center(child: CircularProgressIndicator()),
         onError: (context, error) => MensajeLista(
-          icono: Icons.picture_as_pdf_outlined,
+          icono: LucideIcons.fileText,
           texto: 'No se pudo mostrar el PDF: $error',
           error: true,
         ),
@@ -124,18 +125,18 @@ class _FacturaPdfScreenState extends State<FacturaPdfScreen> {
                 child: Row(
                   children: [
                     Expanded(
-                      child: OutlinedButton.icon(
+                      child: ShadButton.outline(
                         onPressed: _ocupado ? null : _descargar,
-                        icon: const Icon(Icons.download_outlined),
-                        label: const Text('Descargar'),
+                        leading: const Icon(LucideIcons.download, size: 18),
+                        child: const Text('Descargar'),
                       ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: FilledButton.icon(
+                      child: ShadButton(
                         onPressed: _ocupado ? null : _compartir,
-                        icon: const Icon(Icons.share_outlined),
-                        label: const Text('Compartir'),
+                        leading: const Icon(LucideIcons.share, size: 18),
+                        child: const Text('Compartir'),
                       ),
                     ),
                   ],

@@ -15,6 +15,7 @@ dependencies:
   material_ui: ^1.13.0
   printing: ^5.15.1
   provider: ^6.1.2
+  shadcn_ui: ^0.61.2
   shared_preferences: ^2.3.2
   url_launcher: ^6.3.1
   uuid: ^4.5.1

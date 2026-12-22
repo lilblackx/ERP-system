@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../precios.dart';
@@ -71,18 +72,13 @@ class _ReportesScreenState extends State<ReportesScreen> {
   Future<void> _elegirPeriodo(_Periodo periodo) async {
     if (periodo == _Periodo.otro) {
       final ahora = DateTime.now();
-      final elegido = await showDateRangePicker(
+      final elegido = await showShadDialog<DateTimeRange>(
         context: context,
-        firstDate: DateTime(ahora.year - 3),
-        lastDate: ahora,
-        initialDateRange: _rango,
-        helpText: 'Periodo del reporte (máximo un año)',
+        builder: (_) => _DialogoPeriodo(inicial: _rango, desde: DateTime(ahora.year - 3), hasta: ahora),
       );
       if (elegido == null) return;
       if (elegido.duration.inDays > 366) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('El periodo no puede superar un año')));
-        }
+        if (mounted) avisar(context, 'El periodo no puede superar un año', error: true);
         return;
       }
       setState(() {
@@ -123,7 +119,7 @@ class _ReportesScreenState extends State<ReportesScreen> {
     final datos = _datos;
     Widget cuerpo;
     if (_error != null && datos == null) {
-      cuerpo = MensajeLista(icono: Icons.cloud_off_outlined, texto: _error!, error: true, onReintentar: _cargar);
+      cuerpo = MensajeLista(icono: LucideIcons.cloudOff, texto: _error!, error: true, onReintentar: _cargar);
     } else if (datos == null) {
       cuerpo = const Center(child: CircularProgressIndicator());
     } else {
@@ -145,13 +141,26 @@ class _ReportesScreenState extends State<ReportesScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'ventas', label: Text('Mis ventas'), icon: Icon(Icons.trending_up)),
-                  ButtonSegment(value: 'comisiones', label: Text('Mis comisiones'), icon: Icon(Icons.savings_outlined)),
+              Row(
+                children: [
+                  Expanded(
+                    child: OpcionFiltro(
+                      etiqueta: 'Mis ventas',
+                      icono: LucideIcons.trendingUp,
+                      elegida: _vista == 'ventas',
+                      onTap: () => _cambiarVista('ventas'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OpcionFiltro(
+                      etiqueta: 'Mis comisiones',
+                      icono: LucideIcons.piggyBank,
+                      elegida: _vista == 'comisiones',
+                      onTap: () => _cambiarVista('comisiones'),
+                    ),
+                  ),
                 ],
-                selected: {_vista},
-                onSelectionChanged: (valor) => _cambiarVista(valor.first),
               ),
               const SizedBox(height: 8),
               SingleChildScrollView(
@@ -161,10 +170,10 @@ class _ReportesScreenState extends State<ReportesScreen> {
                     for (final periodo in _Periodo.values)
                       Padding(
                         padding: const EdgeInsets.only(right: 6),
-                        child: ChoiceChip(
-                          label: Text(_nombresPeriodo[periodo]!),
-                          selected: _periodo == periodo,
-                          onSelected: (_) => _elegirPeriodo(periodo),
+                        child: OpcionFiltro(
+                          etiqueta: _nombresPeriodo[periodo]!,
+                          elegida: _periodo == periodo,
+                          onTap: () => _elegirPeriodo(periodo),
                         ),
                       ),
                   ],
@@ -178,7 +187,7 @@ class _ReportesScreenState extends State<ReportesScreen> {
             ],
           ),
         ),
-        if (_cargando && datos != null) const LinearProgressIndicator(minHeight: 2) else const SizedBox(height: 2),
+        if (_cargando && datos != null) const ShadProgress(minHeight: 2) else const SizedBox(height: 2),
         Expanded(child: cuerpo),
       ],
     );
@@ -218,7 +227,8 @@ class _ReportesScreenState extends State<ReportesScreen> {
         ),
       if (total > 0) ...[
         const TituloSeccion('Contado y crédito'),
-        Card(
+        ShadCard(
+          padding: EdgeInsets.zero,
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: _BarraDividida(
@@ -231,7 +241,8 @@ class _ReportesScreenState extends State<ReportesScreen> {
         ),
       ],
       TituloSeccion(datos['agrupacion'] == 'mes' ? 'Ventas por mes' : 'Ventas por día'),
-      Card(
+      ShadCard(
+        padding: EdgeInsets.zero,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 14, 12, 10),
           child: serie.isEmpty
@@ -262,7 +273,7 @@ class _ReportesScreenState extends State<ReportesScreen> {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(sube ? Icons.arrow_upward : Icons.arrow_downward, size: 14, color: Colors.white),
+        Icon(sube ? LucideIcons.arrowUp : LucideIcons.arrowDown, size: 14, color: Colors.white),
         const SizedBox(width: 2),
         // Flexible: con letra grande en el sistema el texto baja de linea en vez de desbordar la tarjeta.
         Flexible(
@@ -289,7 +300,8 @@ class _ReportesScreenState extends State<ReportesScreen> {
         ),
       ),
       const TituloSeccion('Generadas en el periodo'),
-      Card(
+      ShadCard(
+        padding: EdgeInsets.zero,
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -298,7 +310,7 @@ class _ReportesScreenState extends State<ReportesScreen> {
               FilaDato.texto('Pendientes (cliente no ha pagado)', dinero(datos['pendiente'])),
               FilaDato.texto('Liberadas (por cobrar)', dinero(datos['liberada'])),
               FilaDato.texto('Pagadas', dinero(datos['pagada'])),
-              const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Divider()),
+              const ShadSeparator.horizontal(margin: EdgeInsets.symmetric(vertical: 6)),
               FilaDato.texto('Total', dinero(datos['total']), destacado: true),
             ],
           ),
@@ -306,7 +318,8 @@ class _ReportesScreenState extends State<ReportesScreen> {
       ),
       TituloSeccion('Por factura (${facturas.length})'),
       if (facturas.isEmpty)
-        const Card(
+        const ShadCard(
+          padding: EdgeInsets.zero,
           child: Padding(
             padding: EdgeInsets.symmetric(vertical: 24),
             child: Center(
@@ -317,7 +330,7 @@ class _ReportesScreenState extends State<ReportesScreen> {
       else
         for (final factura in facturas) ...[
           TarjetaLista(
-            icono: const IconoTarjeta(Icons.receipt_outlined),
+            icono: const IconoTarjeta(LucideIcons.receipt),
             titulo: factura['cliente']?.toString() ?? '',
             subtitulo: Text('${factura['numero'] ?? ''} · ${fecha(factura['fecha'])}'),
             trailing: Column(
@@ -379,18 +392,15 @@ class _Indicador extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(etiqueta, style: const TextStyle(color: NexoColors.textMuted, fontSize: 12)),
-            const SizedBox(height: 4),
-            Text(valor, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: NexoColors.textDark)),
-          ],
-        ),
+    return ShadCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(etiqueta, style: const TextStyle(color: NexoColors.textMuted, fontSize: 12)),
+          const SizedBox(height: 4),
+          Text(valor, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: NexoColors.textDark)),
+        ],
       ),
     );
   }
@@ -499,48 +509,49 @@ class _GraficoBarrasState extends State<_GraficoBarras> {
           label: 'Gráfico de ventas por ${widget.porMes ? 'mes' : 'día'}: ${serie.length} barras, la mayor de '
               '${dinero(maximo)}',
           child: SizedBox(
-          height: 140,
-          child: LayoutBuilder(
-            builder: (context, restricciones) {
-              final ancho = restricciones.maxWidth / serie.length;
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTapDown: (detalles) => setState(
-                  () => _tocada = (detalles.localPosition.dx / ancho).floor().clamp(0, serie.length - 1),
-                ),
-                onHorizontalDragUpdate: (detalles) => setState(
-                  () => _tocada = (detalles.localPosition.dx / ancho).floor().clamp(0, serie.length - 1),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    for (var i = 0; i < serie.length; i++)
-                      Expanded(
-                        // Con pocas barras cada una ocuparia todo el ancho: se limita y se centra en su columna.
-                        child: Align(
-                          alignment: Alignment.bottomCenter,
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: _anchoMaximoBarra),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 1),
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 250),
-                                height: maximo <= 0 ? 0 : 140 * ((numero(serie[i]['total']) ?? 0) / maximo),
-                                decoration: BoxDecoration(
-                                  color: _tocada == null || _tocada == i ? NexoColors.primary : const Color(0xFF7FA8DE),
-                                  borderRadius: const BorderRadius.vertical(top: Radius.circular(4)),
+            height: 140,
+            child: LayoutBuilder(
+              builder: (context, restricciones) {
+                final ancho = restricciones.maxWidth / serie.length;
+                return GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapDown: (detalles) => setState(
+                    () => _tocada = (detalles.localPosition.dx / ancho).floor().clamp(0, serie.length - 1),
+                  ),
+                  onHorizontalDragUpdate: (detalles) => setState(
+                    () => _tocada = (detalles.localPosition.dx / ancho).floor().clamp(0, serie.length - 1),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      for (var i = 0; i < serie.length; i++)
+                        Expanded(
+                          // Con pocas barras cada una ocuparia todo el ancho: se limita y se centra en su columna.
+                          child: Align(
+                            alignment: Alignment.bottomCenter,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: _anchoMaximoBarra),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 1),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 250),
+                                  height: maximo <= 0 ? 0 : 140 * ((numero(serie[i]['total']) ?? 0) / maximo),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        _tocada == null || _tocada == i ? NexoColors.primary : const Color(0xFF7FA8DE),
+                                    borderRadius: const BorderRadius.vertical(top: Radius.circular(4)),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
-                ),
-              );
-            },
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
-        ),
         ),
         Container(height: 1, color: NexoColors.border),
         const SizedBox(height: 4),
@@ -566,26 +577,67 @@ class _Ranking extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
+    return ShadCard(
+      padding: EdgeInsets.zero,
       child: Column(
         children: [
           for (var i = 0; i < filas.length; i++) ...[
-            if (i > 0) const Divider(indent: 16, endIndent: 16),
-            ListTile(
-              leading: CircleAvatar(
-                radius: 14,
-                backgroundColor: NexoColors.blueLight,
-                child: Text(
-                  '${i + 1}',
-                  style: const TextStyle(color: NexoColors.primary, fontWeight: FontWeight.w700, fontSize: 13),
-                ),
-              ),
+            if (i > 0) const ShadSeparator.horizontal(margin: EdgeInsets.symmetric(horizontal: 16)),
+            FilaLista(
+              leading: AvatarInicial('${i + 1}', tamano: 28),
               title: Text(filas[i][campo]?.toString() ?? '', style: const TextStyle(fontWeight: FontWeight.w500)),
               subtitle: Text('${filas[i]['facturas']} factura(s)'),
               trailing: Text(dinero(filas[i]['total']), style: const TextStyle(fontWeight: FontWeight.w600)),
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+/// Calendario para elegir el periodo del reporte: dos toques (inicio y fin) y Aplicar.
+class _DialogoPeriodo extends StatefulWidget {
+  const _DialogoPeriodo({required this.inicial, required this.desde, required this.hasta});
+
+  final DateTimeRange inicial;
+  final DateTime desde;
+  final DateTime hasta;
+
+  @override
+  State<_DialogoPeriodo> createState() => _DialogoPeriodoState();
+}
+
+class _DialogoPeriodoState extends State<_DialogoPeriodo> {
+  late ShadDateTimeRange _rango = ShadDateTimeRange(start: widget.inicial.start, end: widget.inicial.end);
+
+  bool get _completo => _rango.start != null && _rango.end != null;
+
+  @override
+  Widget build(BuildContext context) {
+    return ShadDialog(
+      title: const Text('Periodo del reporte'),
+      description: const Text('Máximo un año.'),
+      actions: [
+        ShadButton.outline(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+        ShadButton(
+          onPressed:
+              _completo ? () => Navigator.pop(context, DateTimeRange(start: _rango.start!, end: _rango.end!)) : null,
+          child: const Text('Aplicar'),
+        ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: Center(
+          child: ShadCalendar.range(
+            selected: _rango,
+            initialMonth: widget.inicial.end,
+            fromMonth: widget.desde,
+            toMonth: widget.hasta,
+            selectableDayPredicate: (dia) => !dia.isAfter(widget.hasta),
+            onChanged: (rango) => setState(() => _rango = rango ?? const ShadDateTimeRange()),
+          ),
+        ),
       ),
     );
   }

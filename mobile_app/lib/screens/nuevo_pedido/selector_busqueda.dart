@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../../theme.dart';
 import '../../widgets/comunes.dart';
@@ -46,11 +47,11 @@ class _SelectorBusquedaState extends State<SelectorBusqueda> {
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              padding: const EdgeInsets.fromLTRB(16, 20, 16, 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(widget.titulo, style: Theme.of(context).textTheme.titleLarge),
+                  Text(widget.titulo, style: ShadTheme.of(context).textTheme.h4.copyWith(color: NexoColors.textDark)),
                   const SizedBox(height: 12),
                   CampoBusqueda(hint: widget.hint, onBuscar: (texto) => setState(() => _buscar = texto)),
                 ],
@@ -60,14 +61,15 @@ class _SelectorBusquedaState extends State<SelectorBusqueda> {
               child: ListaPaginada(
                 filtro: _buscar,
                 vacio: 'Sin resultados',
-                iconoVacio: Icons.search_off,
+                iconoVacio: LucideIcons.searchX,
                 padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
                 cargar: (pagina) => widget.cargar(_buscar, pagina),
                 itemBuilder: (context, item) {
                   final (titulo, subtitulo, trailing) = widget.itemBuilder(item);
-                  return Card(
+                  return ShadCard(
+                    padding: EdgeInsets.zero,
                     clipBehavior: Clip.antiAlias,
-                    child: ListTile(
+                    child: FilaLista(
                       title: Text(titulo, style: const TextStyle(fontWeight: FontWeight.w500)),
                       subtitle: Text(subtitulo),
                       trailing: trailing,
@@ -85,7 +87,8 @@ class _SelectorBusquedaState extends State<SelectorBusqueda> {
             SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: FilledButton(
+                child: ShadButton(
+                  width: double.infinity,
                   onPressed: () => Navigator.of(context).pop(),
                   child: Text(agregados == 0 ? 'Cerrar' : 'Listo ($agregados)'),
                 ),

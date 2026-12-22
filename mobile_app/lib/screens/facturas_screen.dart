@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../services/session.dart';
@@ -34,10 +35,10 @@ class _FacturasScreenState extends State<FacturasScreen> {
             key: _listaKey,
             filtro: _buscar,
             vacio: _buscar.isEmpty ? 'No hay facturas' : 'Ninguna factura coincide con "$_buscar"',
-            iconoVacio: Icons.description_outlined,
+            iconoVacio: LucideIcons.fileText,
             cargar: (pagina) => api.facturas(buscar: _buscar, pagina: pagina),
             itemBuilder: (context, factura) => TarjetaLista(
-              icono: const IconoTarjeta(Icons.description_outlined),
+              icono: const IconoTarjeta(LucideIcons.fileText),
               titulo: factura['cliente']?.toString() ?? '',
               subtitulo: Text('${factura['numero'] ?? ''} · ${fecha(factura['fecha_emision'])}'),
               trailing: Column(

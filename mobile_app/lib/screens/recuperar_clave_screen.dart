@@ -1,9 +1,11 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../services/api_client.dart';
 import '../services/session.dart';
 import '../theme.dart';
+import '../widgets/comunes.dart';
 
 class RecuperarClaveScreen extends StatefulWidget {
   const RecuperarClaveScreen({super.key, this.usuarioInicial = ''});
@@ -62,8 +64,7 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
     } on ApiException catch (error) {
       setState(() => _error = error.message);
     } catch (_) {
-      setState(() => _error =
-          'No se pudo enviar el código. Intente nuevamente más tarde.');
+      setState(() => _error = 'No se pudo enviar el código. Intente nuevamente más tarde.');
     } finally {
       if (mounted) setState(() => _cargando = false);
     }
@@ -91,16 +92,12 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
         clave,
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text('Clave actualizada. Ya puede iniciar sesión.')),
-      );
+      avisar(context, 'Clave actualizada. Ya puede iniciar sesión.');
       Navigator.of(context).pop();
     } on ApiException catch (error) {
       setState(() => _error = error.message);
     } catch (_) {
-      setState(
-          () => _error = 'Ocurrió un error inesperado. Intente nuevamente.');
+      setState(() => _error = 'Ocurrió un error inesperado. Intente nuevamente.');
     } finally {
       if (mounted) setState(() => _cargando = false);
     }
@@ -116,13 +113,9 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
             padding: const EdgeInsets.all(24),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
-              child: Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: _paso == 0
-                      ? _buildPasoSolicitud()
-                      : _buildPasoVerificacion(),
-                ),
+              child: ShadCard(
+                padding: const EdgeInsets.all(24),
+                child: _paso == 0 ? _buildPasoSolicitud() : _buildPasoVerificacion(),
               ),
             ),
           ),
@@ -131,17 +124,23 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
     );
   }
 
+  Widget _girando() => const SizedBox(
+        width: 18,
+        height: 18,
+        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+      );
+
   Widget _buildPasoSolicitud() {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Icon(Icons.vpn_key_outlined, size: 48, color: NexoColors.primary),
+        const Icon(LucideIcons.key, size: 48, color: NexoColors.primary),
         const SizedBox(height: 12),
         Text(
           'Recuperar clave',
           textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.titleLarge,
+          style: ShadTheme.of(context).textTheme.h4,
         ),
         const SizedBox(height: 8),
         const Text(
@@ -149,30 +148,26 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 20),
-        TextField(
+        ShadInputFormField(
+          id: 'usuario',
           controller: _usuarioController,
+          readOnly: _cargando,
+          label: const Text('Usuario'),
+          leading: const Icon(LucideIcons.user),
           textInputAction: TextInputAction.done,
+          autocorrect: false,
+          enableSuggestions: false,
           onSubmitted: (_) => _enviarCodigo(),
-          decoration: const InputDecoration(
-            labelText: 'Usuario',
-            prefixIcon: Icon(Icons.person_outline),
-          ),
         ),
         if (_error != null) ...[
           const SizedBox(height: 12),
-          Text(_error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          ShadAlert.destructive(icon: const Icon(LucideIcons.circleAlert), description: Text(_error!)),
         ],
         const SizedBox(height: 20),
-        FilledButton.icon(
+        ShadButton(
           onPressed: _cargando ? null : _enviarCodigo,
-          icon: _cargando
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2))
-              : const Icon(Icons.send_outlined),
-          label: Text(_cargando ? 'Enviando...' : 'Enviar código al correo'),
+          leading: _cargando ? _girando() : const Icon(LucideIcons.send, size: 18),
+          child: Text(_cargando ? 'Enviando...' : 'Enviar código al correo'),
         ),
       ],
     );
@@ -183,13 +178,12 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Icon(Icons.mark_email_read_outlined,
-            size: 48, color: NexoColors.primary),
+        const Icon(LucideIcons.mailCheck, size: 48, color: NexoColors.primary),
         const SizedBox(height: 12),
         Text(
           'Ingrese el código',
           textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.titleLarge,
+          style: ShadTheme.of(context).textTheme.h4,
         ),
         const SizedBox(height: 8),
         Text(
@@ -197,15 +191,16 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 20),
-        TextField(
+        ShadInputFormField(
+          id: 'codigo',
           controller: _codigoController,
+          readOnly: _cargando,
+          label: const Text('Código recibido'),
+          leading: const Icon(LucideIcons.hash),
           keyboardType: TextInputType.number,
           maxLength: 6,
-          decoration: const InputDecoration(
-            labelText: 'Código recibido',
-            prefixIcon: Icon(Icons.pin_outlined),
-            counterText: '',
-          ),
+          autocorrect: false,
+          enableSuggestions: false,
         ),
         const SizedBox(height: 12),
         const Text(
@@ -213,42 +208,37 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
           style: TextStyle(fontSize: 12),
         ),
         const SizedBox(height: 12),
-        TextField(
+        ShadInputFormField(
+          id: 'clave_nueva',
           controller: _claveController,
+          readOnly: _cargando,
+          label: const Text('Clave nueva'),
+          leading: const Icon(LucideIcons.lock),
           obscureText: true,
-          decoration: const InputDecoration(
-            labelText: 'Clave nueva',
-            prefixIcon: Icon(Icons.lock_outline),
-          ),
         ),
         const SizedBox(height: 12),
-        TextField(
+        ShadInputFormField(
+          id: 'confirmar',
           controller: _confirmarController,
+          readOnly: _cargando,
+          label: const Text('Confirmar clave'),
+          leading: const Icon(LucideIcons.lock),
           obscureText: true,
           textInputAction: TextInputAction.done,
           onSubmitted: (_) => _cambiarClave(),
-          decoration: const InputDecoration(
-            labelText: 'Confirmar clave',
-            prefixIcon: Icon(Icons.lock_outline),
-          ),
         ),
         if (_error != null) ...[
           const SizedBox(height: 12),
-          Text(_error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          ShadAlert.destructive(icon: const Icon(LucideIcons.circleAlert), description: Text(_error!)),
         ],
         const SizedBox(height: 20),
-        FilledButton.icon(
+        ShadButton(
           onPressed: _cargando ? null : _cambiarClave,
-          icon: _cargando
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2))
-              : const Icon(Icons.check),
-          label: Text(_cargando ? 'Verificando...' : 'Cambiar clave'),
+          leading: _cargando ? _girando() : const Icon(LucideIcons.check, size: 18),
+          child: Text(_cargando ? 'Verificando...' : 'Cambiar clave'),
         ),
-        TextButton(
+        const SizedBox(height: 4),
+        ShadButton.ghost(
           onPressed: _cargando
               ? null
               : () => setState(() {

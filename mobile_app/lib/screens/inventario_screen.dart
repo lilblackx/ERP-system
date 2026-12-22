@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../precios.dart';
@@ -32,7 +33,7 @@ class _InventarioScreenState extends State<InventarioScreen> {
           child: ListaPaginada(
             filtro: _buscar,
             vacio: _buscar.isEmpty ? 'No hay productos' : 'Ningún producto coincide con "$_buscar"',
-            iconoVacio: Icons.inventory_2_outlined,
+            iconoVacio: LucideIcons.package,
             cargar: (pagina) => catalogo.inventario(buscar: _buscar, pagina: pagina),
             itemBuilder: (context, producto) {
               final disponible = numero(producto['disponible_unidades']) ?? 0;
@@ -40,7 +41,7 @@ class _InventarioScreenState extends State<InventarioScreen> {
               final porCaja = unidadesPorCaja(producto);
               return TarjetaLista(
                 icono: IconoTarjeta(
-                  Icons.inventory_2_outlined,
+                  LucideIcons.package,
                   color: sinStock ? NexoColors.danger : NexoColors.primary,
                   fondo: sinStock ? NexoColors.dangerBg : NexoColors.blueLight,
                 ),

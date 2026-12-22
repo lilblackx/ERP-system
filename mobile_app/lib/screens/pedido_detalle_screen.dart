@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../services/session.dart';
@@ -40,7 +41,7 @@ class _PedidoDetalleScreenState extends State<PedidoDetalleScreen> {
 
   Future<void> _anular() async {
     // null = el vendedor cancelo; si no, el motivo escrito (puede ser vacio).
-    final motivo = await showDialog<String>(context: context, builder: (_) => const _DialogoAnular());
+    final motivo = await showShadDialog<String>(context: context, builder: (_) => const _DialogoAnular());
     if (motivo == null || !mounted) return;
 
     setState(() => _procesando = true);
@@ -48,11 +49,11 @@ class _PedidoDetalleScreenState extends State<PedidoDetalleScreen> {
       await context.read<Session>().api.anularPedido(widget.idPedido, motivo.isEmpty ? null : motivo);
       await _cargar();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pedido anulado')));
+        avisar(context, 'Pedido anulado');
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+        avisar(context, error.toString(), error: true);
       }
     } finally {
       if (mounted) setState(() => _procesando = false);
@@ -67,7 +68,7 @@ class _PedidoDetalleScreenState extends State<PedidoDetalleScreen> {
 
     Widget cuerpo;
     if (_error != null) {
-      cuerpo = MensajeLista(icono: Icons.cloud_off_outlined, texto: _error!, error: true, onReintentar: _cargar);
+      cuerpo = MensajeLista(icono: LucideIcons.cloudOff, texto: _error!, error: true, onReintentar: _cargar);
     } else if (pedido == null) {
       cuerpo = const Center(child: CircularProgressIndicator());
     } else {
@@ -77,7 +78,8 @@ class _PedidoDetalleScreenState extends State<PedidoDetalleScreen> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
           children: [
-            Card(
+            ShadCard(
+              padding: EdgeInsets.zero,
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
@@ -88,7 +90,7 @@ class _PedidoDetalleScreenState extends State<PedidoDetalleScreen> {
                         Expanded(
                           child: Text(
                             pedido['cliente']?['nombre']?.toString() ?? '',
-                            style: Theme.of(context).textTheme.titleMedium,
+                            style: ShadTheme.of(context).textTheme.large,
                           ),
                         ),
                         EstadoChip(pedido['estado']?.toString()),
@@ -100,26 +102,27 @@ class _PedidoDetalleScreenState extends State<PedidoDetalleScreen> {
                     FilaDato.texto('Condición de pago', _capitalizar(pedido['condicion_pago'])),
                     if (pedido['observaciones'] != null) FilaDato.texto('Observaciones', pedido['observaciones']),
                     if (pedido['motivo'] != null) FilaDato.texto('Motivo', pedido['motivo']),
-                    const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Divider()),
+                    const ShadSeparator.horizontal(margin: EdgeInsets.symmetric(vertical: 6)),
                     FilaDato.texto('Total', dinero(pedido['total']), destacado: true),
                   ],
                 ),
               ),
             ),
             const SizedBox(height: 10),
-            OutlinedButton.icon(
+            ShadButton.outline(
               // La pantalla se cierra devolviendo el pedido: quien la abrio empieza uno nuevo con sus lineas.
               onPressed: () => Navigator.of(context).pop(pedido),
-              icon: const Icon(Icons.replay),
-              label: const Text('Repetir pedido'),
+              leading: const Icon(LucideIcons.rotateCcw, size: 18),
+              child: const Text('Repetir pedido'),
             ),
             TituloSeccion('Productos (${lineas.length})'),
-            Card(
+            ShadCard(
+              padding: EdgeInsets.zero,
               child: Column(
                 children: [
                   for (var i = 0; i < lineas.length; i++) ...[
-                    if (i > 0) const Divider(indent: 16, endIndent: 16),
-                    ListTile(
+                    if (i > 0) const ShadSeparator.horizontal(margin: EdgeInsets.symmetric(horizontal: 16)),
+                    FilaLista(
                       title: Text(
                         lineas[i]['nombre']?.toString() ?? '',
                         style: const TextStyle(fontWeight: FontWeight.w500),
@@ -149,15 +152,10 @@ class _PedidoDetalleScreenState extends State<PedidoDetalleScreen> {
           ? SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                child: OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: NexoColors.danger,
-                    side: const BorderSide(color: NexoColors.danger),
-                    minimumSize: const Size.fromHeight(48),
-                  ),
+                child: ShadButton.destructive(
                   onPressed: _procesando ? null : _anular,
-                  icon: const Icon(Icons.cancel_outlined),
-                  label: Text(_procesando ? 'Procesando...' : 'Anular pedido'),
+                  leading: const Icon(LucideIcons.circleX, size: 18),
+                  child: Text(_procesando ? 'Procesando...' : 'Anular pedido'),
                 ),
               ),
             )
@@ -186,29 +184,25 @@ class _DialogoAnularState extends State<_DialogoAnular> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
+    return ShadDialog(
       title: const Text('Anular pedido'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('El pedido se anula y su stock reservado vuelve a estar disponible.'),
-          const SizedBox(height: 16),
-          TextField(
-            controller: _motivo,
-            maxLength: 255,
-            decoration: const InputDecoration(labelText: 'Motivo (opcional)'),
-          ),
-        ],
-      ),
+      description: const Text('El pedido se anula y su stock reservado vuelve a estar disponible.'),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
-        FilledButton(
-          style: FilledButton.styleFrom(backgroundColor: NexoColors.danger, minimumSize: const Size(0, 44)),
+        ShadButton.outline(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+        ShadButton.destructive(
           onPressed: () => Navigator.pop(context, _motivo.text.trim()),
           child: const Text('Anular'),
         ),
       ],
+      child: Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: ShadInputFormField(
+          id: 'motivo',
+          controller: _motivo,
+          maxLength: 255,
+          label: const Text('Motivo (opcional)'),
+        ),
+      ),
     );
   }
 }

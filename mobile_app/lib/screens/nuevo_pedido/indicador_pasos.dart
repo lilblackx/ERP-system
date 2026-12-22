@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../../theme.dart';
 
@@ -36,47 +37,47 @@ class IndicadorPasos extends StatelessWidget {
           excludeSemantics: true,
           onTap: () => onTap(i),
           child: InkWell(
-          borderRadius: BorderRadius.circular(20),
-          onTap: () => onTap(i),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 250),
-                  width: 28,
-                  height: 28,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: hecho || activo ? NexoColors.primary : NexoColors.cardBg,
-                    border: Border.all(color: hecho || activo ? NexoColors.primary : NexoColors.border, width: 1.5),
-                  ),
-                  child: hecho
-                      ? const Icon(Icons.check, size: 16, color: Colors.white)
-                      : Text(
-                          '${i + 1}',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 13,
-                            color: activo ? Colors.white : NexoColors.textMuted,
+            borderRadius: BorderRadius.circular(20),
+            onTap: () => onTap(i),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 250),
+                    width: 28,
+                    height: 28,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: hecho || activo ? NexoColors.primary : NexoColors.cardBg,
+                      border: Border.all(color: hecho || activo ? NexoColors.primary : NexoColors.border, width: 1.5),
+                    ),
+                    child: hecho
+                        ? const Icon(LucideIcons.check, size: 16, color: Colors.white)
+                        : Text(
+                            '${i + 1}',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                              color: activo ? Colors.white : NexoColors.textMuted,
+                            ),
                           ),
-                        ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  pasos[i],
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: activo ? FontWeight.w700 : FontWeight.w500,
-                    color: activo ? NexoColors.primary : NexoColors.textMuted,
                   ),
-                ),
-              ],
+                  const SizedBox(height: 4),
+                  Text(
+                    pasos[i],
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: activo ? FontWeight.w700 : FontWeight.w500,
+                      color: activo ? NexoColors.primary : NexoColors.textMuted,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
         ),
       );
     }

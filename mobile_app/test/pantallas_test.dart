@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nexoerp_vendedores/app.dart';
 import 'package:nexoerp_vendedores/screens/clientes_screen.dart';
 import 'package:nexoerp_vendedores/screens/facturas_screen.dart';
 import 'package:nexoerp_vendedores/screens/inventario_screen.dart';
@@ -12,10 +13,10 @@ import 'package:nexoerp_vendedores/screens/pedido_detalle_screen.dart';
 import 'package:nexoerp_vendedores/screens/reportes_screen.dart';
 import 'package:nexoerp_vendedores/services/api_client.dart';
 import 'package:nexoerp_vendedores/services/session.dart';
-import 'package:nexoerp_vendedores/theme.dart';
 import 'package:provider/provider.dart';
 
 import 'helpers/almacen_memoria.dart';
+import 'helpers/fuentes.dart';
 
 http.Response _json(Object cuerpo, [int estado = 200]) => http.Response(
       jsonEncode(cuerpo),
@@ -68,7 +69,7 @@ Future<void> _montar(
   await tester.pumpWidget(
     ChangeNotifierProvider.value(
       value: session,
-      child: MaterialApp(theme: buildNexoTheme(), home: pantalla),
+      child: NexoApp(home: pantalla),
     ),
   );
   await tester.pumpAndSettle();
@@ -79,7 +80,7 @@ Widget _pestana(Widget pantalla) => Scaffold(body: pantalla);
 
 /// Escribe en el unico campo de busqueda y espera a que pase el retardo de 400 ms.
 Future<void> _buscar(WidgetTester tester, String texto) async {
-  await tester.enterText(find.byType(TextField), texto);
+  await tester.enterText(find.byType(EditableText), texto);
   await tester.pump(const Duration(milliseconds: 500));
   await tester.pumpAndSettle();
 }
@@ -155,6 +156,8 @@ Map<String, dynamic> _pedido({String estado = 'ENVIADO', String? motivo}) => {
     };
 
 void main() {
+  setUpAll(cargarFuentes);
+
   group('Clientes', () {
     testWidgets('lista a los clientes y abre su ficha al tocarlos', (tester) async {
       final servidor = _Servidor({'GET /api/movil/clientes': (_) => _json(_pagina(_clientes))});
@@ -399,7 +402,7 @@ void main() {
 
       await tester.tap(find.text('Anular pedido'));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField), 'Cliente canceló');
+      await tester.enterText(find.byType(EditableText), 'Cliente canceló');
       await tester.tap(find.text('Anular'));
       await tester.pumpAndSettle();
 

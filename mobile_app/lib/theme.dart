@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 
 /// Paleta de NexoERP: los mismos colores que la app de escritorio (app/ui/styles.py).
 abstract final class NexoColors {
@@ -33,98 +34,66 @@ abstract final class NexoColors {
 
 const _radio = 10.0;
 
-ThemeData buildNexoTheme() {
-  final scheme = ColorScheme.fromSeed(
-    seedColor: NexoColors.primary,
+/// Tema de shadcn_ui con la paleta de NexoERP: el azul de marca es el color primario y los estados (exito, aviso,
+/// informacion) quedan como colores propios del esquema.
+ShadThemeData buildShadTheme() {
+  return ShadThemeData(
     brightness: Brightness.light,
-  ).copyWith(
-    primary: NexoColors.primary,
-    onPrimary: Colors.white,
-    primaryContainer: NexoColors.blueLight,
-    onPrimaryContainer: NexoColors.primaryDark,
-    secondary: NexoColors.primaryLight,
-    onSecondary: Colors.white,
-    surface: NexoColors.cardBg,
-    onSurface: NexoColors.textDark,
-    onSurfaceVariant: NexoColors.textMuted,
-    outline: NexoColors.border,
-    outlineVariant: NexoColors.borderSoft,
-    error: NexoColors.danger,
-    onError: Colors.white,
-    surfaceTint: Colors.transparent,
-  );
-
-  final base = ThemeData(useMaterial3: true, colorScheme: scheme);
-  final text = base.textTheme.apply(bodyColor: NexoColors.textDark, displayColor: NexoColors.textDark);
-
-  OutlineInputBorder borde(Color color, [double ancho = 1]) => OutlineInputBorder(
-        borderRadius: BorderRadius.circular(_radio),
-        borderSide: BorderSide(color: color, width: ancho),
-      );
-
-  return base.copyWith(
-    scaffoldBackgroundColor: NexoColors.contentBg,
-    textTheme: text.copyWith(
-      titleLarge: text.titleLarge?.copyWith(fontWeight: FontWeight.w700, color: NexoColors.textSlate),
-      titleMedium: text.titleMedium?.copyWith(fontWeight: FontWeight.w600, color: NexoColors.textSlate),
-      titleSmall: text.titleSmall?.copyWith(fontWeight: FontWeight.w600, color: NexoColors.textSlate),
-      bodySmall: text.bodySmall?.copyWith(color: NexoColors.textMuted),
+    radius: BorderRadius.circular(_radio),
+    colorScheme: const ShadColorScheme(
+      background: NexoColors.contentBg,
+      foreground: NexoColors.textDark,
+      card: NexoColors.cardBg,
+      cardForeground: NexoColors.textDark,
+      popover: NexoColors.cardBg,
+      popoverForeground: NexoColors.textDark,
+      primary: NexoColors.primary,
+      primaryForeground: Colors.white,
+      secondary: NexoColors.blueLight,
+      secondaryForeground: NexoColors.primaryDark,
+      muted: NexoColors.fieldBg,
+      mutedForeground: NexoColors.textMuted,
+      accent: NexoColors.fieldBg,
+      accentForeground: NexoColors.textDark,
+      destructive: NexoColors.danger,
+      destructiveForeground: Colors.white,
+      border: NexoColors.borderSoft,
+      input: NexoColors.border,
+      ring: NexoColors.primaryLight,
+      selection: Color(0x4D1B62B9),
+      custom: {
+        'success': NexoColors.success,
+        'successBg': NexoColors.successBg,
+        'warning': NexoColors.warning,
+        'warningBg': NexoColors.warningBg,
+        'info': NexoColors.info,
+        'infoBg': NexoColors.infoBg,
+        'dangerBg': NexoColors.dangerBg,
+      },
     ),
+  );
+}
+
+/// Lo que sigue siendo Material (barra superior, barra inferior, transiciones) tomando los colores de la marca. Los
+/// botones, campos, tarjetas y avisos ya son de shadcn_ui.
+/// La fuente de shadcn_ui: la barra y la navegacion (que siguen siendo de Material) deben usar la misma.
+const _fuente = 'packages/shadcn_ui/Geist';
+
+ThemeData ajustarMaterial(BuildContext context, ThemeData base) {
+  return base.copyWith(
+    textTheme: base.textTheme.apply(fontFamily: _fuente),
+    primaryTextTheme: base.primaryTextTheme.apply(fontFamily: _fuente),
     appBarTheme: const AppBarTheme(
       backgroundColor: NexoColors.primary,
       foregroundColor: Colors.white,
       elevation: 0,
       scrolledUnderElevation: 0,
       centerTitle: false,
-      titleTextStyle: TextStyle(fontSize: 19, fontWeight: FontWeight.w600, color: Colors.white),
+      titleTextStyle: TextStyle(fontFamily: _fuente, fontSize: 19, fontWeight: FontWeight.w600, color: Colors.white),
     ),
-    cardTheme: CardThemeData(
-      color: NexoColors.cardBg,
-      elevation: 0,
-      margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(_radio + 2),
-        side: const BorderSide(color: NexoColors.borderSoft),
-      ),
-    ),
-    inputDecorationTheme: InputDecorationTheme(
-      filled: true,
-      fillColor: NexoColors.cardBg,
-      isDense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-      hintStyle: const TextStyle(color: NexoColors.textMuted),
-      prefixIconColor: NexoColors.textMuted,
-      suffixIconColor: NexoColors.textMuted,
-      border: borde(NexoColors.border),
-      enabledBorder: borde(NexoColors.border),
-      focusedBorder: borde(NexoColors.primaryLight, 1.6),
-      errorBorder: borde(NexoColors.danger),
-      focusedErrorBorder: borde(NexoColors.danger, 1.6),
-    ),
-    filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        backgroundColor: NexoColors.primary,
-        foregroundColor: Colors.white,
-        minimumSize: const Size.fromHeight(48),
-        textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(_radio)),
-      ),
-    ),
-    outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(
-        foregroundColor: NexoColors.primary,
-        side: const BorderSide(color: NexoColors.border),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(_radio)),
-      ),
-    ),
-    textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(foregroundColor: NexoColors.primaryLight),
-    ),
-    floatingActionButtonTheme: FloatingActionButtonThemeData(
-      backgroundColor: NexoColors.primary,
-      foregroundColor: Colors.white,
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+    actionIconTheme: ActionIconThemeData(
+      backButtonIconBuilder: (_) => const Icon(LucideIcons.arrowLeft),
+      closeButtonIconBuilder: (_) => const Icon(LucideIcons.x),
     ),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: NexoColors.cardBg,
@@ -134,6 +103,7 @@ ThemeData buildNexoTheme() {
       height: 66,
       labelTextStyle: WidgetStateProperty.resolveWith(
         (estados) => TextStyle(
+          fontFamily: _fuente,
           fontSize: 12,
           fontWeight: estados.contains(WidgetState.selected) ? FontWeight.w600 : FontWeight.w500,
           color: estados.contains(WidgetState.selected) ? NexoColors.primary : NexoColors.textMuted,
@@ -141,33 +111,10 @@ ThemeData buildNexoTheme() {
       ),
       iconTheme: WidgetStateProperty.resolveWith(
         (estados) => IconThemeData(
+          size: 22,
           color: estados.contains(WidgetState.selected) ? NexoColors.primary : NexoColors.textMuted,
         ),
       ),
-    ),
-    chipTheme: base.chipTheme.copyWith(
-      backgroundColor: NexoColors.cardBg,
-      selectedColor: NexoColors.blueLight,
-      side: const BorderSide(color: NexoColors.border),
-      labelStyle: const TextStyle(color: NexoColors.textSlate, fontWeight: FontWeight.w500),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      showCheckmark: false,
-    ),
-    dividerTheme: const DividerThemeData(color: NexoColors.borderSoft, thickness: 1, space: 1),
-    listTileTheme: const ListTileThemeData(iconColor: NexoColors.textMedium),
-    snackBarTheme: SnackBarThemeData(
-      behavior: SnackBarBehavior.floating,
-      backgroundColor: NexoColors.textDark,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(_radio)),
-    ),
-    dialogTheme: DialogThemeData(
-      backgroundColor: NexoColors.cardBg,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-    ),
-    bottomSheetTheme: const BottomSheetThemeData(
-      backgroundColor: NexoColors.cardBg,
-      surfaceTintColor: Colors.transparent,
-      showDragHandle: true,
     ),
     progressIndicatorTheme: const ProgressIndicatorThemeData(color: NexoColors.primaryLight),
     pageTransitionsTheme: const PageTransitionsTheme(
@@ -176,4 +123,15 @@ ThemeData buildNexoTheme() {
       },
     ),
   );
+}
+
+/// Colores de estado de la paleta, para quien solo tiene el contexto.
+extension NexoEsquema on ShadColorScheme {
+  Color get success => custom['success']!;
+  Color get successBg => custom['successBg']!;
+  Color get warning => custom['warning']!;
+  Color get warningBg => custom['warningBg']!;
+  Color get info => custom['info']!;
+  Color get infoBg => custom['infoBg']!;
+  Color get dangerBg => custom['dangerBg']!;
 }

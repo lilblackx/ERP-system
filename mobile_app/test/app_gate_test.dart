@@ -4,13 +4,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:nexoerp_vendedores/app_gate.dart';
+import 'package:nexoerp_vendedores/app.dart';
 import 'package:nexoerp_vendedores/services/api_client.dart';
 import 'package:nexoerp_vendedores/services/session.dart';
-import 'package:nexoerp_vendedores/theme.dart';
 import 'package:provider/provider.dart';
 
 import 'helpers/almacen_memoria.dart';
+import 'helpers/fuentes.dart';
 
 http.Response _json(Object cuerpo, [int estado = 200]) => http.Response(
       jsonEncode(cuerpo),
@@ -45,7 +45,7 @@ Future<Session> _abrirConPantallaApilada(WidgetTester tester, {int? estadoDeClie
   await tester.pumpWidget(
     ChangeNotifierProvider.value(
       value: session,
-      child: MaterialApp(theme: buildNexoTheme(), home: const AppGate()),
+      child: const NexoApp(),
     ),
   );
   await tester.pumpAndSettle();
@@ -59,6 +59,8 @@ Future<Session> _abrirConPantallaApilada(WidgetTester tester, {int? estadoDeClie
 }
 
 void main() {
+  setUpAll(cargarFuentes);
+
   testWidgets('con sesion muestra la app y no el login', (tester) async {
     await _abrirConPantallaApilada(tester);
 

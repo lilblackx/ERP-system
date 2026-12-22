@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../services/session.dart';
@@ -45,7 +46,7 @@ class _CuentaClienteScreenState extends State<CuentaClienteScreen> {
     final cuenta = _cuenta;
     final Widget cuerpo;
     if (_error != null) {
-      cuerpo = MensajeLista(icono: Icons.cloud_off_outlined, texto: _error!, error: true, onReintentar: _cargar);
+      cuerpo = MensajeLista(icono: LucideIcons.cloudOff, texto: _error!, error: true, onReintentar: _cargar);
     } else if (cuenta == null) {
       cuerpo = const Center(child: CircularProgressIndicator());
     } else {
@@ -56,18 +57,18 @@ class _CuentaClienteScreenState extends State<CuentaClienteScreen> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
           children: [
-            Card(
+            ShadCard(padding: EdgeInsets.zero, 
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(widget.nombre, style: Theme.of(context).textTheme.titleMedium),
+                    Text(widget.nombre, style: ShadTheme.of(context).textTheme.large),
                     const SizedBox(height: 8),
                     FilaDato.texto('Límite de crédito', dinero(cuenta['limite'])),
                     FilaDato.texto('Disponible', dinero(cuenta['disponible'])),
                     FilaDato.texto('Facturas vencidas', '${cuenta['vencidas'] ?? 0}'),
-                    const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Divider()),
+                    const ShadSeparator.horizontal(margin: EdgeInsets.symmetric(vertical: 6)),
                     FilaDato.texto('Deuda total', dinero(cuenta['deuda']), destacado: true),
                   ],
                 ),
@@ -75,11 +76,11 @@ class _CuentaClienteScreenState extends State<CuentaClienteScreen> {
             ),
             TituloSeccion('Facturas por cobrar (${abiertas.length})'),
             if (abiertas.isEmpty)
-              const Card(child: Padding(padding: EdgeInsets.all(16), child: Text('No debe ninguna factura.'))),
+              const ShadCard(padding: EdgeInsets.zero, child: Padding(padding: EdgeInsets.all(16), child: Text('No debe ninguna factura.'))),
             for (final factura in abiertas) ...[
               TarjetaLista(
                 icono: IconoTarjeta(
-                  factura['vencida'] == true ? Icons.event_busy_outlined : Icons.schedule,
+                  factura['vencida'] == true ? LucideIcons.calendarX : LucideIcons.clock,
                   color: factura['vencida'] == true ? NexoColors.danger : NexoColors.primary,
                   fondo: factura['vencida'] == true ? NexoColors.dangerBg : NexoColors.blueLight,
                 ),

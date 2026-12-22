@@ -5,13 +5,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
+import 'package:nexoerp_vendedores/app.dart';
 import 'package:nexoerp_vendedores/screens/nuevo_pedido_screen.dart';
 import 'package:nexoerp_vendedores/services/api_client.dart';
+import 'package:nexoerp_vendedores/widgets/comunes.dart';
 import 'package:nexoerp_vendedores/services/session.dart';
-import 'package:nexoerp_vendedores/theme.dart';
 import 'package:provider/provider.dart';
 
 import 'helpers/almacen_memoria.dart';
+import 'helpers/fuentes.dart';
 
 http.Response _json(Object cuerpo, [int estado = 200]) => http.Response(
       jsonEncode(cuerpo),
@@ -91,8 +94,7 @@ Future<void> _abrir(
   await tester.pumpWidget(
     ChangeNotifierProvider.value(
       value: session,
-      child: MaterialApp(
-        theme: buildNexoTheme(),
+      child: NexoApp(
         home: Builder(
           builder: (context) => Scaffold(
             body: Center(
@@ -138,6 +140,8 @@ Future<void> _enviar(WidgetTester tester) async {
 }
 
 void main() {
+  setUpAll(cargarFuentes);
+
   testWidgets('arma el pedido en tres pasos y manda el precio 1 sin precio_unitario', (tester) async {
     final escenario = _Escenario();
     await _abrir(tester, escenario);
@@ -174,7 +178,7 @@ void main() {
     await tester.tap(find.text('Otro'));
     await tester.pumpAndSettle();
     // El primer campo es la cantidad; el segundo, el precio libre (precargado con el precio 1).
-    await tester.enterText(find.byType(TextField).at(1), '2.50');
+    await tester.enterText(find.byType(EditableText).at(1), '2.50');
     await tester.pumpAndSettle();
     await _continuar(tester);
     await _enviar(tester);
@@ -191,7 +195,7 @@ void main() {
 
     await tester.tap(find.text('Otro'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).at(1), '');
+    await tester.enterText(find.byType(EditableText).at(1), '');
     await tester.pumpAndSettle();
     await _continuar(tester);
 
@@ -209,11 +213,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Cerrar'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(ListTile, 'Harina Pan'));
+    await tester.tap(find.widgetWithText(FilaLista, 'Harina Pan'));
     await tester.pumpAndSettle();
     expect(find.text('Listo (1)'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(ListTile, 'Harina Pan'));
+    await tester.tap(find.widgetWithText(FilaLista, 'Harina Pan'));
     await tester.pumpAndSettle();
     expect(find.text('Ese producto ya está en el pedido'), findsOneWidget);
     expect(find.text('Listo (1)'), findsOneWidget);
@@ -311,10 +315,10 @@ void main() {
     final escenario = _Escenario(respuestaPedido: _json({'detail': 'Sin conexión con la base'}, 503));
     await _abrir(tester, escenario);
     await _elegirClienteYProducto(tester);
-    await tester.tap(find.byIcon(Icons.add).last);
+    await tester.tap(find.byIcon(LucideIcons.plus).last);
     await tester.pumpAndSettle();
     await _continuar(tester);
-    await tester.enterText(find.byType(TextField).last, 'Entregar temprano');
+    await tester.enterText(find.byType(EditableText).last, 'Entregar temprano');
     await _enviar(tester);
 
     // La app se cierra (o vence la sesion) y despues el vendedor vuelve a entrar en "Nuevo pedido".
