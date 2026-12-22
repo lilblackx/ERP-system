@@ -23,6 +23,7 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
   final _confirmarController = TextEditingController();
 
   int _paso = 0;
+  bool _ocultarClave = true;
   bool _cargando = false;
   String? _error;
   String? _mensaje;
@@ -203,10 +204,6 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
           enableSuggestions: false,
         ),
         const SizedBox(height: 12),
-        const Text(
-          'La clave nueva debe tener mínimo 8 caracteres, con al menos una mayúscula, una minúscula, un número y un carácter especial.',
-          style: TextStyle(fontSize: 12),
-        ),
         const SizedBox(height: 12),
         ShadInputFormField(
           id: 'clave_nueva',
@@ -214,7 +211,12 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
           readOnly: _cargando,
           label: const Text('Clave nueva'),
           leading: const Icon(LucideIcons.lock),
-          obscureText: true,
+          obscureText: _ocultarClave,
+          trailing: BotonOjo(oculta: _ocultarClave, onPressed: () => setState(() => _ocultarClave = !_ocultarClave)),
+        ),
+        ListenableBuilder(
+          listenable: _claveController,
+          builder: (context, _) => _ReglasClave(clave: _claveController.text),
         ),
         const SizedBox(height: 12),
         ShadInputFormField(
@@ -223,7 +225,7 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
           readOnly: _cargando,
           label: const Text('Confirmar clave'),
           leading: const Icon(LucideIcons.lock),
-          obscureText: true,
+          obscureText: _ocultarClave,
           textInputAction: TextInputAction.done,
           onSubmitted: (_) => _cambiarClave(),
         ),
@@ -249,6 +251,54 @@ class _RecuperarClaveScreenState extends State<RecuperarClaveScreen> {
           child: const Text('Atrás'),
         ),
       ],
+    );
+  }
+}
+
+/// Las reglas de la clave nueva, que se marcan solas mientras se escribe: el servidor las rechaza al final y no dice
+/// cual faltaba de la manera en que se ve aqui.
+class _ReglasClave extends StatelessWidget {
+  const _ReglasClave({required this.clave});
+
+  final String clave;
+
+  @override
+  Widget build(BuildContext context) {
+    // Las mismas reglas que valida el servidor (auth.validar_password_policy); una letra con tilde no es especial.
+    final reglas = [
+      ('Mínimo 8 caracteres', clave.length >= 8),
+      ('Una mayúscula', RegExp(r'[A-Z]').hasMatch(clave)),
+      ('Una minúscula', RegExp(r'[a-z]').hasMatch(clave)),
+      ('Un número', RegExp(r'\d').hasMatch(clave)),
+      ('Un carácter especial', RegExp(r'[^\w\sÁÉÍÓÚÜÑáéíóúüñ]').hasMatch(clave)),
+    ];
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Semantics(
+        label: 'Reglas de la clave: ${reglas.where((r) => r.$2).length} de ${reglas.length} cumplidas',
+        child: Wrap(
+          spacing: 16,
+          runSpacing: 4,
+          children: [
+            for (final (texto, cumple) in reglas)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    cumple ? LucideIcons.circleCheck : LucideIcons.circle,
+                    size: 14,
+                    color: cumple ? NexoColors.success : NexoColors.textMuted,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    texto,
+                    style: TextStyle(fontSize: 12, color: cumple ? NexoColors.success : NexoColors.textMuted),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -145,7 +145,8 @@ class _ReportesScreenState extends State<ReportesScreen> {
                 children: [
                   Expanded(
                     child: OpcionFiltro(
-                      etiqueta: 'Mis ventas',
+                      etiqueta: 'Ventas',
+                      expande: true,
                       icono: LucideIcons.trendingUp,
                       elegida: _vista == 'ventas',
                       onTap: () => _cambiarVista('ventas'),
@@ -154,7 +155,8 @@ class _ReportesScreenState extends State<ReportesScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: OpcionFiltro(
-                      etiqueta: 'Mis comisiones',
+                      etiqueta: 'Comisiones',
+                      expande: true,
                       icono: LucideIcons.piggyBank,
                       elegida: _vista == 'comisiones',
                       onTap: () => _cambiarVista('comisiones'),
@@ -163,23 +165,17 @@ class _ReportesScreenState extends State<ReportesScreen> {
                 ],
               ),
               const SizedBox(height: 8),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final periodo in _Periodo.values)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: OpcionFiltro(
-                          etiqueta: _nombresPeriodo[periodo]!,
-                          elegida: _periodo == periodo,
-                          onTap: () => _elegirPeriodo(periodo),
-                        ),
-                      ),
-                  ],
-                ),
+              FilaDesplazable(
+                children: [
+                  for (final periodo in _Periodo.values)
+                    OpcionFiltro(
+                      etiqueta: _nombresPeriodo[periodo]!,
+                      elegida: _periodo == periodo,
+                      onTap: () => _elegirPeriodo(periodo),
+                    ),
+                ],
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 8),
               Text(
                 '${fecha(_rango.start.toIso8601String())} – ${fecha(_rango.end.toIso8601String())}',
                 style: const TextStyle(color: NexoColors.textMuted, fontSize: 12),

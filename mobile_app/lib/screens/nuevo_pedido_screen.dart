@@ -723,6 +723,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
             Expanded(
               child: OpcionFiltro(
                 etiqueta: 'Contado',
+                expande: true,
                 icono: LucideIcons.banknote,
                 elegida: _condicionPago == 'contado',
                 onTap: () => _actualizar(() => _condicionPago = 'contado'),
@@ -732,6 +733,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
             Expanded(
               child: OpcionFiltro(
                 etiqueta: 'Crédito',
+                expande: true,
                 icono: LucideIcons.clock,
                 elegida: _condicionPago == 'credito',
                 habilitada: aCredito,
@@ -804,6 +806,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
             Expanded(
               child: ultimo
                   ? ShadButton(
+                      expands: true,
                       onPressed: _enviando ? null : _enviar,
                       leading: _enviando
                           ? const SizedBox(
@@ -812,12 +815,14 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                               child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                             )
                           : const Icon(LucideIcons.send, size: 18),
-                      child: Text(_enviando ? 'Enviando...' : 'Enviar pedido'),
+                      child: Text(_enviando ? 'Enviando...' : 'Enviar pedido',
+                          maxLines: 1, overflow: TextOverflow.ellipsis),
                     )
                   : ShadButton(
+                      expands: true,
                       onPressed: () => _irA(_paso + 1),
                       trailing: const Icon(LucideIcons.arrowRight, size: 18),
-                      child: const Text('Continuar'),
+                      child: const Text('Continuar', maxLines: 1, overflow: TextOverflow.ellipsis),
                     ),
             ),
           ],

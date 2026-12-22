@@ -55,6 +55,7 @@ Future<void> _montar(
   Widget pantalla, {
   double alto = 1000,
   double ancho = 400,
+  double escala = 1,
 }) async {
   await tester.binding.setSurfaceSize(Size(ancho, alto));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -69,7 +70,17 @@ Future<void> _montar(
   await tester.pumpWidget(
     ChangeNotifierProvider.value(
       value: session,
-      child: NexoApp(home: pantalla),
+      child: NexoApp(
+        // La letra grande del sistema: [escala] la simula para ver si algo se desborda o se corta.
+        home: escala == 1
+            ? pantalla
+            : Builder(
+                builder: (context) => MediaQuery(
+                  data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(escala)),
+                  child: pantalla,
+                ),
+              ),
+      ),
     ),
   );
   await tester.pumpAndSettle();
@@ -254,6 +265,23 @@ void main() {
       expect(find.text('P-0200'), findsOneWidget);
     });
 
+    testWidgets('tocar un producto abre su ficha con precio por caja y por unidad', (tester) async {
+      final servidor = _Servidor({'GET /api/movil/inventario': (_) => _json(_pagina(_productos))});
+      await _montar(tester, servidor, _pestana(const InventarioScreen()), alto: 1600);
+
+      await tester.tap(find.text('Aceite vegetal 1L'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Precio 1'), findsOneWidget);
+      expect(find.text(r'$33.60 por caja'), findsOneWidget);
+      expect(find.text(r'$2.80 por unidad'), findsOneWidget);
+      // Los niveles que el producto no trae no se inventan.
+      expect(find.text('Precio 2'), findsOneWidget);
+      expect(
+          find.text('Sin precio'), findsNWidgets(3)); // precios 2 y 3 de la ficha, y el producto sin tarifa de la lista
+      expect(find.text('Caja de 12'), findsOneWidget);
+    });
+
     testWidgets('el buscador consulta por codigo o nombre', (tester) async {
       final servidor = _Servidor({'GET /api/movil/inventario': (_) => _json(_pagina(_productos))});
       await _montar(tester, servidor, _pestana(const InventarioScreen()));
@@ -289,7 +317,9 @@ void main() {
     };
 
     testWidgets('lista las facturas con su total y estado', (tester) async {
-      final servidor = _Servidor({'GET /api/movil/facturas': (_) => _json(_pagina([factura]))});
+      final servidor = _Servidor({
+        'GET /api/movil/facturas': (_) => _json(_pagina([factura]))
+      });
       await _montar(tester, servidor, _pestana(const FacturasScreen()));
 
       expect(find.text('Bodega El Centro'), findsOneWidget);
@@ -351,7 +381,9 @@ void main() {
     });
 
     testWidgets('el buscador filtra por numero o cliente', (tester) async {
-      final servidor = _Servidor({'GET /api/movil/facturas': (_) => _json(_pagina([factura]))});
+      final servidor = _Servidor({
+        'GET /api/movil/facturas': (_) => _json(_pagina([factura]))
+      });
       await _montar(tester, servidor, _pestana(const FacturasScreen()));
 
       await _buscar(tester, 'FV-000001');
@@ -392,7 +424,8 @@ void main() {
     testWidgets('anular envia el motivo, recarga el pedido y quita el boton', (tester) async {
       var estado = 'ENVIADO';
       final servidor = _Servidor({
-        'GET /api/movil/pedidos/1': (_) => _json(_pedido(estado: estado, motivo: estado == 'ANULADO' ? 'Cliente canceló' : null)),
+        'GET /api/movil/pedidos/1': (_) =>
+            _json(_pedido(estado: estado, motivo: estado == 'ANULADO' ? 'Cliente canceló' : null)),
         'POST /api/movil/pedidos/1/anular': (_) {
           estado = 'ANULADO';
           return _json(_pedido(estado: 'ANULADO'));
@@ -456,6 +489,47 @@ void main() {
 
       expect(find.text('El pedido ya fue facturado'), findsOneWidget);
       expect(find.text('Enviado'), findsOneWidget);
+    });
+  });
+
+  group('Letra grande del sistema (160 %, pantalla de 360)', () {
+    // Un desborde lanza una excepcion de maquetacion y la prueba falla; con letra normal no se ven.
+    testWidgets('clientes e inventario', (tester) async {
+      final servidor = _Servidor({
+        'GET /api/movil/clientes': (_) => _json(_pagina(_clientes)),
+        'GET /api/movil/inventario': (_) => _json(_pagina(_productos)),
+      });
+      await _montar(tester, servidor, _pestana(const ClientesScreen()), ancho: 360, alto: 740, escala: 1.6);
+      expect(tester.takeException(), isNull);
+      await _montar(tester, servidor, _pestana(const InventarioScreen()), ancho: 360, alto: 740, escala: 1.6);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('reportes: ventas y comisiones', (tester) async {
+      final servidor = _Servidor({
+        'GET /api/movil/reportes/ventas': (_) => _json({
+              'total': '1250.00',
+              'total_periodo_anterior': '1000.00',
+              'facturas': 5,
+              'ticket_promedio': '250.00',
+              'anuladas': 1,
+              'contado': '250.00',
+              'credito': '1000.00',
+              'agrupacion': 'dia',
+              'serie': [
+                {'periodo': '2026-12-05', 'total': '500.00', 'facturas': 2},
+                {'periodo': '2026-12-07', 'total': '750.00', 'facturas': 3},
+              ],
+              'clientes': [
+                {'cliente': 'Bodega El Centro con un nombre bastante largo', 'facturas': 3, 'total': '900.00'},
+              ],
+              'productos': [
+                {'producto': 'Avena 400g', 'facturas': 2, 'total': '300.00'},
+              ],
+            }),
+      });
+      await _montar(tester, servidor, _pestana(const ReportesScreen()), ancho: 360, alto: 2800, escala: 1.6);
+      expect(tester.takeException(), isNull);
     });
   });
 
@@ -566,7 +640,7 @@ void main() {
       final servidor = servidor0();
       await _montar(tester, servidor, _pestana(const ReportesScreen()), alto: 2400, ancho: 800);
 
-      await tester.tap(find.text('Mis comisiones'));
+      await tester.tap(find.text('Comisiones'));
       await tester.pumpAndSettle();
 
       expect(servidor.de('GET', '/api/movil/reportes/comisiones'), hasLength(1));

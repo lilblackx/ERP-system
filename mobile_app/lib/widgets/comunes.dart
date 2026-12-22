@@ -598,6 +598,7 @@ class OpcionFiltro extends StatelessWidget {
     required this.onTap,
     this.icono,
     this.habilitada = true,
+    this.expande = false,
   });
 
   final String etiqueta;
@@ -606,9 +607,12 @@ class OpcionFiltro extends StatelessWidget {
   final IconData? icono;
   final bool habilitada;
 
+  /// Dentro de un `Expanded`: el texto se recorta con puntos suspensivos en vez de desbordar con letra grande.
+  final bool expande;
+
   @override
   Widget build(BuildContext context) {
-    final texto = Text(etiqueta);
+    final texto = Text(etiqueta, maxLines: 1, overflow: TextOverflow.ellipsis);
     final alTocar = habilitada ? onTap : null;
     final leading = icono == null ? null : Icon(icono, size: 16);
     final esquema = ShadTheme.of(context).colorScheme;
@@ -623,6 +627,7 @@ class OpcionFiltro extends StatelessWidget {
       child: elegida
           ? ShadButton.outline(
               size: ShadButtonSize.sm,
+              expands: expande,
               onPressed: alTocar,
               leading: leading,
               backgroundColor: esquema.secondary,
@@ -631,7 +636,13 @@ class OpcionFiltro extends StatelessWidget {
               decoration: ShadDecoration(border: ShadBorder.all(color: esquema.primary)),
               child: texto,
             )
-          : ShadButton.outline(size: ShadButtonSize.sm, onPressed: alTocar, leading: leading, child: texto),
+          : ShadButton.outline(
+              size: ShadButtonSize.sm,
+              expands: expande,
+              onPressed: alTocar,
+              leading: leading,
+              child: texto,
+            ),
     );
   }
 }
@@ -661,6 +672,108 @@ class BotonIcono extends StatelessWidget {
       child: secundario
           ? ShadIconButton.secondary(width: tamano, height: tamano, icon: icon, onPressed: onPressed)
           : ShadIconButton.ghost(width: tamano, height: tamano, icon: icon, onPressed: onPressed),
+    );
+  }
+}
+
+/// Fila de opciones con scroll horizontal. Mientras quede contenido a la derecha el borde se desvanece: sin eso nada
+/// avisa de que hay mas chips escondidos.
+class FilaDesplazable extends StatefulWidget {
+  const FilaDesplazable({super.key, required this.children, this.padding = EdgeInsets.zero, this.separacion = 8});
+
+  final List<Widget> children;
+  final EdgeInsets padding;
+  final double separacion;
+
+  @override
+  State<FilaDesplazable> createState() => _FilaDesplazableState();
+}
+
+class _FilaDesplazableState extends State<FilaDesplazable> {
+  final _controller = ScrollController();
+  bool _hayMas = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _medir());
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _medir() {
+    if (!mounted || !_controller.hasClients) return;
+    final posicion = _controller.position;
+    final hayMas = posicion.maxScrollExtent - posicion.pixels > 4;
+    if (hayMas != _hayMas) setState(() => _hayMas = hayMas);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hijos = <Widget>[];
+    for (var i = 0; i < widget.children.length; i++) {
+      if (i > 0) hijos.add(SizedBox(width: widget.separacion));
+      hijos.add(widget.children[i]);
+    }
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: (_) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _medir());
+        return false;
+      },
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (_) {
+          _medir();
+          return false;
+        },
+        child: ShaderMask(
+          blendMode: BlendMode.dstIn,
+          shaderCallback: (rect) => LinearGradient(
+            colors: [Colors.white, Colors.white, _hayMas ? Colors.transparent : Colors.white],
+            stops: const [0, 0.9, 1],
+          ).createShader(rect),
+          child: SingleChildScrollView(
+            controller: _controller,
+            scrollDirection: Axis.horizontal,
+            padding: widget.padding,
+            child: Row(children: hijos),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Ojo para mostrar u ocultar una clave, del tamano justo para caber dentro de un campo de shadcn.
+class BotonOjo extends StatelessWidget {
+  const BotonOjo({super.key, required this.oculta, required this.onPressed});
+
+  final bool oculta;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox.square(
+      dimension: 24,
+      child: OverflowBox(
+        maxWidth: 32,
+        maxHeight: 32,
+        child: Semantics(
+          button: true,
+          label: oculta ? 'Mostrar la clave' : 'Ocultar la clave',
+          excludeSemantics: true,
+          onTap: onPressed,
+          child: ShadIconButton.ghost(
+            iconSize: 18,
+            padding: const EdgeInsets.all(2),
+            icon: Icon(oculta ? LucideIcons.eye : LucideIcons.eyeOff),
+            onPressed: onPressed,
+          ),
+        ),
+      ),
     );
   }
 }

@@ -79,19 +79,19 @@ Contrastes medidos con la regla WCAG AA (4.5:1 para texto normal).
 28. [x] **Texto gris claro ilegible.** `textLight` (#94A3B8) sobre blanco da 2.56:1. Usarlo solo en elementos decorativos; para texto, `textMuted` (#64748B, 4.55:1 sobre `contentBg`, justo al límite). *Hecho 2026-12-21.*
 29. [x] **Chips de estado con poco contraste.** Ámbar sobre amarillo claro (Pendiente, Parcial, Vencida) da 2.86:1 y verde sobre verde claro (Pagada, Facturada) 3.0:1. Oscurecer el texto (por ejemplo #92400E y #166534) o usar texto oscuro con fondo de color. *Hecho 2026-12-21.*
 30. [x] **Verde de éxito sobre blanco** (stock disponible, pagos, comisión estimada): 3.3:1. Oscurecerlo a #15803D o similar. *Hecho 2026-12-21.*
-31. [ ] **Estado solo por color.** En el inventario el stock se distingue por verde/rojo y en los chips solo cambia el color. Añadir icono o texto ("Sin stock", "Stock bajo") para quien no distingue colores.
+31. [x] **Estado solo por color.** *Hecho 2026-12-22 en el inventario: icono + texto ("Sin stock" / "80 und"). El "stock bajo" no existe porque la API no manda el mínimo; si se quiere, hay que añadir `stock_minimo` a `_serializar_producto`.* Original: En el inventario el stock se distingue por verde/rojo y en los chips solo cambia el color. Añadir icono o texto ("Sin stock", "Stock bajo") para quien no distingue colores.
 32. [ ] **Casi sin etiquetas para lectores de pantalla** (TalkBack): solo hay `tooltip` en 4 botones. Faltan `Semantics` en tarjetas de lista, gráfico de barras, indicador de pasos y botones de cantidad (+/−). *Parcial 2026-12-21: etiquetas en botones de cantidad, indicador de pasos y gráfico. Falta probar con TalkBack.*
 33. [x] **Áreas táctiles pequeñas.** Los botones +/− de cantidad, los chips de precio (`P1 · $…`) y el selector Und/Caja usan densidad compacta (por debajo de 48 dp). Subirlos a 48 dp; es el punto donde más se toca al tomar un pedido. *Hecho 2026-12-21.*
-34. [ ] **Tamaño de letra del sistema.** Hay muchos `fontSize` fijos de 11–13 y filas con ancho justo. Probar con letra al 130–200 % para ver desbordes (tarjeta de totales, chips de periodo, tarjetas de lista).
+34. [x] **Tamaño de letra del sistema.** *Hecho 2026-12-22: pruebas a 160 % en pantalla de 360 (clientes, inventario, reportes y los tres pasos del nuevo pedido) y revisión en el emulador. Corregido: Contado/Crédito, Ventas/Comisiones, la fila cantidad+Und/Caja y la barra inferior del pedido se desbordaban; la barra superior limita la letra a 120 %.* Original: Hay muchos `fontSize` fijos de 11–13 y filas con ancho justo. Probar con letra al 130–200 % para ver desbordes (tarjeta de totales, chips de periodo, tarjetas de lista).
 
 **Navegación y flujo**
 
-35. [ ] **Filas de chips con scroll horizontal sin indicio.** Estados en Pedidos (7 chips) y periodos en Reportes (6 chips) esconden opciones a la derecha. Añadir un degradado en el borde o reducir a menos chips.
-36. [ ] **Inventario sin detalle.** Es solo lectura y no muestra los 4 niveles de precio, la presentación por caja ni el stock por unidad/caja al tocar. Añadir hoja de detalle con "Agregar a pedido".
+35. [x] **Filas de chips con scroll horizontal sin indicio.** *Hecho 2026-12-22: `FilaDesplazable` desvanece el borde derecho mientras haya más opciones.* Original: Estados en Pedidos (7 chips) y periodos en Reportes (6 chips) esconden opciones a la derecha. Añadir un degradado en el borde o reducir a menos chips.
+36. [x] **Inventario sin detalle.** *Hecho 2026-12-22: al tocar un producto se abre su ficha con precios 1 a 3 (por caja y por unidad), presentación, cajas, stock y apartado. Falta el botón "Agregar a pedido".* Original: Es solo lectura y no muestra los 4 niveles de precio, la presentación por caja ni el stock por unidad/caja al tocar. Añadir hoja de detalle con "Agregar a pedido".
 37. [ ] **Clientes sin acciones** al abrir la ficha (llamar, WhatsApp, mapa, nuevo pedido para ese cliente). Ver punto 15; aquí lo importante es el botón "Nuevo pedido" desde la ficha. *Parcial 2026-12-21: ver punto 15.*
 38. [ ] **Reportes: gráfico de barras no navegable.** Solo responde al toque o arrastre; no tiene ejes con montos ni equivalente para lector de pantalla. Añadir eje con el máximo y descripción en texto.
 39. [ ] **Detalle de factura:** el botón de PDF está fijo abajo y no hay acción para la factura (por ejemplo, compartir por WhatsApp directo). Revisar que no tape el último producto en pantallas pequeñas.
-40. [ ] **Recuperar clave:** las reglas de la clave nueva se muestran en texto de 12 px, sin validación en vivo; el error llega solo al enviar. Mostrar checklist que se marca al escribir, y botón de mostrar/ocultar clave (el login ya lo tiene).
+40. [x] **Recuperar clave:** *Hecho 2026-12-22: checklist en vivo con las mismas reglas del servidor y ojo para mostrar la clave.* Original: las reglas de la clave nueva se muestran en texto de 12 px, sin validación en vivo; el error llega solo al enviar. Mostrar checklist que se marca al escribir, y botón de mostrar/ocultar clave (el login ya lo tiene).
 41. [x] **Recuperar clave: sangría rota** en `recuperar_clave_screen.dart`. *Hecho 2026-12-22: la pantalla se reescribió con shadcn_ui y se formateó (sección I).*
 
 **Consistencia visual y textos**
@@ -101,16 +101,16 @@ Contrastes medidos con la regla WCAG AA (4.5:1 para texto normal).
 44. [ ] **Tratamiento y tono:** los mensajes usan "usted" ("Ingrese su usuario") pero algunos botones y avisos son impersonales. Fijar una guía de textos y revisar errores genéricos.
 45. [ ] **Solo dólares.** Montos con `$` sin tasa ni Bs. Ver punto 13.
 46. [ ] **Sin modo oscuro ni diseño para tableta** (punto 26): colores fijos en `NexoColors` y pantallas de una columna con tarjetas a todo el ancho.
-47. [ ] **Estados vacíos y de error mejorables:** hay mensaje con icono y "Reintentar", pero no hay ilustración ni acción útil (por ejemplo "Crear primer pedido" cuando la lista está vacía).
+47. [ ] **Estados vacíos y de error mejorables:** *Parcial 2026-12-22: la lista de pedidos vacía explica qué tocar.* hay mensaje con icono y "Reintentar", pero no hay ilustración ni acción útil (por ejemplo "Crear primer pedido" cuando la lista está vacía).
 48. [ ] **Falta verificar en el teléfono:** nuevo pedido en sus 3 pasos, la pantalla de inicio, el detalle de pedido y de factura, y el teclado sobre el login (ya se vio que desplaza el campo Clave y hace fallar el toque).
 
 **Hallazgos confirmados en el teléfono (2026-12-09, Samsung SM-A576B)**
 
 49. [x] **Error: la barra "Contado y crédito" no se ve** en Reportes. Queda un hueco en blanco sobre la leyenda. Causa probable: en `_BarraDividida` (`reportes_screen.dart`) el `Row` no tiene `crossAxisAlignment: CrossAxisAlignment.stretch`, así que los `ColoredBox` hijos miden 0 de alto. Arreglo de una línea. *Hecho 2026-12-21: corregido antes; estaba sin marcar.*
 50. [x] **Primera petición tras reabrir la app falla** con "No se pudo conectar con el servidor" aunque la API y el túnel responden (pasó en Facturas; "Reintentar" lo resolvió). Probablemente una conexión HTTP vieja. Reintentar una vez de forma automática las peticiones GET que fallen por `IOException`. *Hecho 2026-12-21: corregido antes; estaba sin marcar.*
-51. [ ] **Un solo día en el gráfico de barras** ocupa todo el ancho y 140 px de alto: parece un bloque, no un gráfico. Limitar el ancho máximo de cada barra (por ejemplo 32 px, centrada).
+51. [x] **Un solo día en el gráfico de barras** *(ya limitado a 32 px por barra; estaba sin marcar)* ocupa todo el ancho y 140 px de alto: parece un bloque, no un gráfico. Limitar el ancho máximo de cada barra (por ejemplo 32 px, centrada).
 52. [ ] **Texto de búsqueda cortado** en Clientes: "Buscar cliente por nombre, código o …". Acortarlo ("Buscar cliente").
-53. [ ] **Chips cortados a la derecha** ("Facturados" en Pedidos, "Otro…" en Reportes): el recorte funciona como indicio de scroll, pero no hay degradado ni flecha (ver punto 35).
+53. [x] **Chips cortados a la derecha** *(resuelto con el punto 35)* ("Facturados" en Pedidos, "Otro…" en Reportes): el recorte funciona como indicio de scroll, pero no hay degradado ni flecha (ver punto 35).
 54. [ ] **Montos del ranking de Reportes** (clientes y productos) salen más pequeños y con menos peso que el resto de montos de la app. Unificar con el estilo de `TarjetaLista`.
 55. [ ] **Darle identidad propia a la interfaz.** Hoy se ve genérica: es Material 3 casi de fábrica (tarjetas blancas con borde, chips y barra de navegación estándar, encabezado azul plano). El rediseño debe mantener la identidad del ERP de escritorio (azul `#12459B` y su paleta de `NexoColors`, tono sobrio y profesional) y aportar carácter propio. Antes de tocar nada:
     - Revisar las pantallas del ERP en `app/ui` para fijar qué se conserva (colores, logo "N", tono) y qué se puede cambiar (tipografía, formas, jerarquía, iconografía).

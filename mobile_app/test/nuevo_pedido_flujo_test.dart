@@ -58,13 +58,23 @@ class _Escenario {
   http.Response responder(http.Request peticion) {
     final ruta = peticion.url.path;
     if (ruta == '/api/movil/clientes') {
-      return _json({'items': [_cliente], 'total': 1, 'pagina': 1, 'total_paginas': 1});
+      return _json({
+        'items': [_cliente],
+        'total': 1,
+        'pagina': 1,
+        'total_paginas': 1
+      });
     }
     if (ruta == '/api/movil/clientes/5' && cuenta != null) return _json(cuenta!);
     if (ruta == '/api/movil/tasa') return _json({'bcv': '200.00', 'paralelo': '250.00'});
     if (ruta == '/api/movil/inventario/10') return _json(_producto);
     if (ruta == '/api/movil/inventario') {
-      return _json({'items': [_producto], 'total': 1, 'pagina': 1, 'total_paginas': 1});
+      return _json({
+        'items': [_producto],
+        'total': 1,
+        'pagina': 1,
+        'total_paginas': 1
+      });
     }
     if (ruta == '/api/movil/pedidos' && peticion.method == 'POST') {
       if (sinSenalAlEnviar) throw const SocketException('sin red');
@@ -79,8 +89,10 @@ Future<void> _abrir(
   WidgetTester tester,
   _Escenario escenario, {
   NuevoPedidoScreen pantalla = const NuevoPedidoScreen(),
+  Size tamano = const Size(400, 1000),
+  double escala = 1,
 }) async {
-  await tester.binding.setSurfaceSize(const Size(400, 1000));
+  await tester.binding.setSurfaceSize(tamano);
   addTearDown(() => tester.binding.setSurfaceSize(null));
 
   final session = Session(
@@ -101,7 +113,14 @@ Future<void> _abrir(
               child: ElevatedButton(
                 onPressed: () async {
                   escenario.resultado = await Navigator.of(context).push<bool>(
-                    MaterialPageRoute(builder: (_) => pantalla),
+                    MaterialPageRoute(
+                      builder: (context) => escala == 1
+                          ? pantalla
+                          : MediaQuery(
+                              data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(escala)),
+                              child: pantalla,
+                            ),
+                    ),
                   );
                   escenario.resultadoRecibido = true;
                 },
@@ -168,6 +187,19 @@ void main() {
     // El envio cierra la pantalla devolviendo true, para que Pedidos se recargue.
     expect(escenario.resultadoRecibido, isTrue);
     expect(escenario.resultado, isTrue);
+  });
+
+  testWidgets('con letra grande (160 %) los tres pasos no se desbordan', (tester) async {
+    final escenario = _Escenario();
+    await _abrir(tester, escenario, tamano: const Size(360, 740), escala: 1.6);
+    expect(tester.takeException(), isNull);
+    await _elegirClienteYProducto(tester);
+    // Precio libre: es el estado con mas controles apilados en la tarjeta del producto.
+    await tester.tap(find.text('Otro'));
+    await tester.pumpAndSettle();
+    await _continuar(tester);
+    expect(find.text('Enviar pedido'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('con precio libre manda el monto escrito', (tester) async {

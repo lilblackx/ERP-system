@@ -128,19 +128,8 @@ class _LoginScreenState extends State<LoginScreen> {
               label: const Text('Clave'),
               obscureText: _ocultarClave,
               leading: const Icon(LucideIcons.lock),
-              trailing: SizedBox.square(
-                dimension: 24,
-                child: OverflowBox(
-                  maxWidth: 32,
-                  maxHeight: 32,
-                  child: ShadIconButton.ghost(
-                    iconSize: 18,
-                    padding: const EdgeInsets.all(2),
-                    icon: Icon(_ocultarClave ? LucideIcons.eye : LucideIcons.eyeOff),
-                    onPressed: () => setState(() => _ocultarClave = !_ocultarClave),
-                  ),
-                ),
-              ),
+              trailing:
+                  BotonOjo(oculta: _ocultarClave, onPressed: () => setState(() => _ocultarClave = !_ocultarClave)),
               onChanged: _alEditar,
               textInputAction: TextInputAction.done,
               autofillHints: const [AutofillHints.password],

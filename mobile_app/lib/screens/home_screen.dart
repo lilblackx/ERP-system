@@ -139,21 +139,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 12,
-        title: Row(
-          children: [
-            const NexoLogo(size: 32),
-            const SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(_titulos[_index]),
-                Text(
-                  vendedor ?? nombre,
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: Color(0xFFBFDBFE)),
-                ),
-              ],
-            ),
-          ],
+        // La barra tiene alto fijo: con la letra del sistema muy grande el subtitulo se salia de ella.
+        title: MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.2,
+          child: Row(
+            children: [
+              const NexoLogo(size: 32),
+              const SizedBox(width: 10),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(_titulos[_index]),
+                  Text(
+                    vendedor ?? nombre,
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: Color(0xFFBFDBFE)),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
         actions: [
           Tooltip(

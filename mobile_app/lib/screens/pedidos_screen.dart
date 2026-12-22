@@ -88,26 +88,22 @@ class PedidosScreenState extends State<PedidosScreen> {
           AvisoCambios(cambios: _cambios, onEntendido: () => setState(() => _cambios = const [])),
         SizedBox(
           height: 56,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
+          child: FilaDesplazable(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            itemCount: _estados.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 8),
-            itemBuilder: (_, index) {
-              final (valor, etiqueta) = _estados[index];
-              return OpcionFiltro(
-                etiqueta: etiqueta,
-                elegida: _estado == valor,
-                onTap: () => setState(() => _estado = valor),
-              );
-            },
+            children: [
+              for (final (valor, etiqueta) in _estados)
+                OpcionFiltro(
+                    etiqueta: etiqueta, elegida: _estado == valor, onTap: () => setState(() => _estado = valor)),
+            ],
           ),
         ),
         Expanded(
           child: ListaPaginada(
             key: _listaKey,
             filtro: _estado,
-            vacio: 'No hay pedidos',
+            vacio: _estado.isEmpty
+                ? 'Aún no hay pedidos.\nToque «Nuevo pedido» para crear el primero.'
+                : 'No hay pedidos con ese estado',
             iconoVacio: LucideIcons.receiptText,
             cargar: _cargar,
             itemBuilder: (context, pedido) => TarjetaLista(
