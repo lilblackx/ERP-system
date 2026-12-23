@@ -24,6 +24,21 @@ String cantidad(Object? valor) {
   return n.toStringAsFixed(2).replaceFirst(RegExp(r'0+$'), '');
 }
 
+/// "5 unidades", "1 caja": la cantidad de una linea con su unidad en singular o plural. El API manda `unidad` o `bulto`.
+String cantidadConUnidad(Object? valor, Object? tipoVenta) {
+  final uno = (numero(valor) ?? 0) == 1;
+  final nombre = tipoVenta == 'bulto' ? (uno ? 'caja' : 'cajas') : (uno ? 'unidad' : 'unidades');
+  return '${cantidad(valor)} $nombre';
+}
+
+/// Condicion de pago del API (`contado`, `credito`) para mostrarla: "Contado", "Crédito".
+String condicionDePago(Object? valor) => switch (valor?.toString().toLowerCase()) {
+      'contado' => 'Contado',
+      'credito' => 'Crédito',
+      final otro? when otro.isNotEmpty => otro[0].toUpperCase() + otro.substring(1),
+      _ => '-',
+    };
+
 /// Fecha ISO del API ("2026-12-07T14:35:00") a "07/12/2026 14:35".
 String fecha(Object? valor) {
   final d = DateTime.tryParse(valor?.toString() ?? '');
@@ -589,6 +604,9 @@ Future<bool?> confirmar(
   );
 }
 
+/// Con la letra del sistema muy grande los botones necesitan todo el ancho para recortar con puntos suspensivos.
+bool letraGrande(BuildContext context) => MediaQuery.textScalerOf(context).scale(16) > 18.4;
+
 /// Opcion de un grupo de filtros: la elegida se rellena y las demas quedan con borde.
 class OpcionFiltro extends StatelessWidget {
   const OpcionFiltro({
@@ -613,6 +631,7 @@ class OpcionFiltro extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final texto = Text(etiqueta, maxLines: 1, overflow: TextOverflow.ellipsis);
+    final grande = letraGrande(context);
     final alTocar = habilitada ? onTap : null;
     final leading = icono == null ? null : Icon(icono, size: 16);
     final esquema = ShadTheme.of(context).colorScheme;
@@ -624,25 +643,28 @@ class OpcionFiltro extends StatelessWidget {
       label: etiqueta,
       onTap: alTocar,
       // Las dos versiones llevan borde para que la elegida no cambie de tamano al tocarla.
-      child: elegida
-          ? ShadButton.outline(
-              size: ShadButtonSize.sm,
-              expands: expande,
-              onPressed: alTocar,
-              leading: leading,
-              backgroundColor: esquema.secondary,
-              hoverBackgroundColor: esquema.secondary,
-              foregroundColor: esquema.secondaryForeground,
-              decoration: ShadDecoration(border: ShadBorder.all(color: esquema.primary)),
-              child: texto,
-            )
-          : ShadButton.outline(
-              size: ShadButtonSize.sm,
-              expands: expande,
-              onPressed: alTocar,
-              leading: leading,
-              child: texto,
-            ),
+      child: Opacity(
+        opacity: habilitada ? 1 : 0.4,
+        child: elegida
+            ? ShadButton.outline(
+                size: ShadButtonSize.sm,
+                expands: expande && grande,
+                onPressed: alTocar,
+                leading: leading,
+                backgroundColor: esquema.secondary,
+                hoverBackgroundColor: esquema.secondary,
+                foregroundColor: esquema.secondaryForeground,
+                decoration: ShadDecoration(border: ShadBorder.all(color: esquema.primary)),
+                child: texto,
+              )
+            : ShadButton.outline(
+                size: ShadButtonSize.sm,
+                expands: expande && grande,
+                onPressed: alTocar,
+                leading: leading,
+                child: texto,
+              ),
+      ),
     );
   }
 }

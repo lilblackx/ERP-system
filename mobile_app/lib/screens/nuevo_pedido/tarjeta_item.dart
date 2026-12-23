@@ -48,50 +48,53 @@ class TarjetaItem extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(right: 8),
             // Con letra grande no caben todos en una linea: Und/Caja bajan en vez de desbordar.
-            child: Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              runSpacing: 8,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    BotonCantidad(
-                      icono: LucideIcons.minus,
-                      etiqueta: 'Quitar una',
-                      onPressed: item.cantidadNumero > 1 ? onMenos : null,
-                    ),
-                    SizedBox(
-                      width: 64,
-                      child: ShadInput(
-                        controller: item.cantidad,
-                        textAlign: TextAlign.center,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
-                        onChanged: (_) => onCambio(),
+            child: SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                runSpacing: 8,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      BotonCantidad(
+                        icono: LucideIcons.minus,
+                        etiqueta: 'Quitar una',
+                        onPressed: item.cantidadNumero > 1 ? onMenos : null,
                       ),
-                    ),
-                    BotonCantidad(icono: LucideIcons.plus, etiqueta: 'Agregar una', onPressed: onMas),
-                  ],
-                ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    OpcionFiltro(
-                      etiqueta: 'Und',
-                      elegida: item.tipoVenta == 'unidad',
-                      onTap: () => onTipo('unidad'),
-                    ),
-                    const SizedBox(width: 6),
-                    OpcionFiltro(
-                      etiqueta: 'Caja',
-                      elegida: item.tipoVenta == 'bulto',
-                      habilitada: porCaja != null,
-                      onTap: () => onTipo('bulto'),
-                    ),
-                  ],
-                ),
-              ],
+                      SizedBox(
+                        width: 64,
+                        child: ShadInput(
+                          controller: item.cantidad,
+                          textAlign: TextAlign.center,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
+                          onChanged: (_) => onCambio(),
+                        ),
+                      ),
+                      BotonCantidad(icono: LucideIcons.plus, etiqueta: 'Agregar una', onPressed: onMas),
+                    ],
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      OpcionFiltro(
+                        etiqueta: 'Und',
+                        elegida: item.tipoVenta == 'unidad',
+                        onTap: () => onTipo('unidad'),
+                      ),
+                      const SizedBox(width: 6),
+                      OpcionFiltro(
+                        etiqueta: 'Caja',
+                        elegida: item.tipoVenta == 'bulto',
+                        habilitada: porCaja != null,
+                        onTap: () => onTipo('bulto'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 10),

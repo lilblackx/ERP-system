@@ -144,6 +144,25 @@ Toda la interfaz pasó de Material 3 a `shadcn_ui` 0.61 con iconos Lucide; la pa
 - **Costo:** 20 dependencias nuevas y un APK más grande. `shadcn_ui` es 0.x: el `^0.61.2` solo admite parches; revisar cambios al subir de versión.
 - Verificado en emulador (login, pedidos, clientes, reportes, nuevo pedido en 3 pasos, perfil, diálogos). **Falta** verlo en el teléfono real.
 
+## J. Ciclo de pruebas en emulador con datos reales (2026-12-22)
+
+Base `distribuidora_dj_pedidos` con licencia de prueba activa y API local. Recorrido: pedido de contado, pedido a crédito con precio libre, aprobación y facturación desde el servicio de pedidos, abono parcial, Pedidos, Facturas (búsqueda y detalle), Clientes (ficha y cuenta), Inventario, Reportes (ventas y comisiones), pedido sin conexión → cola → envío al volver la red, anular con motivo, repetir pedido, cerrar sesión, clave incorrecta y volver a entrar. Las cifras coinciden entre pantallas (ventas $22.30, comisión pendiente $1.50, deuda $6.10, disponible $493.90 de $500).
+
+Corregido a raíz de la prueba:
+- [x] El resumen de Pedidos (ventas, comisión, vencido) no se actualizaba al arrastrar para refrescar ni al cambiar de filtro: ahora se recarga con cada primera página.
+- [x] Detalle de factura y de pedido: "credito" → "Crédito", "5 unidad" → "5 unidades", "2 bulto" → "2 cajas".
+- [x] "Und/Caja" quedaba pegado al "+" en la fila de cantidad; ahora va al borde derecho.
+- [x] "Caja" deshabilitada (producto sin caja configurada) se ve atenuada.
+- [x] Contado/Crédito y los botones de Continuar/Enviar solo ocupan todo el ancho con letra del sistema muy grande; con letra normal quedan con el icono junto al texto.
+
+Observado y sin cambiar:
+- [ ] Sin conexión, abrir el selector de productos tarda hasta el límite de red (15 s) antes de usar la copia local. Conviene mostrar la copia al instante y refrescar detrás.
+- [ ] El aviso emergente (toast) tapa la barra de navegación unos segundos.
+- [ ] El campo de búsqueda de Facturas crece de alto al escribir (aparece el botón de borrar).
+- [ ] El rol en "Mi perfil" sale en mayúsculas (VENDEDOR).
+- [ ] No se probó "Ver PDF · compartir o descargar" (abre una app externa) ni la recuperación de clave por correo (enviaría un correo real).
+- Las horas de pedidos (UTC del contenedor) y facturas (hora de Windows) difieren 4 h solo en este entorno de prueba.
+
 ## Orden sugerido
 
 1. Salida a producción: puntos 1, 2 y 4.

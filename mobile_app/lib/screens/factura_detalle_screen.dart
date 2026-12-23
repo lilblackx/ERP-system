@@ -81,7 +81,7 @@ class _FacturaDetalleScreenState extends State<FacturaDetalleScreen> {
                     const SizedBox(height: 8),
                     FilaDato.texto('Fecha de emisión', fecha(factura['fecha_emision'])),
                     FilaDato.texto('Vendedor', factura['vendedor'] ?? '-'),
-                    FilaDato.texto('Condición de pago', factura['condicion_pago'] ?? '-'),
+                    FilaDato.texto('Condición de pago', condicionDePago(factura['condicion_pago'])),
                     const ShadSeparator.horizontal(margin: EdgeInsets.symmetric(vertical: 6)),
                     if (factura['estado']?.toString().toUpperCase() != 'ANULADA' && factura['subtotal'] != null) ...[
                       FilaDato.texto('Subtotal', dinero(factura['subtotal'])),
@@ -112,7 +112,7 @@ class _FacturaDetalleScreenState extends State<FacturaDetalleScreen> {
                         style: const TextStyle(fontWeight: FontWeight.w500),
                       ),
                       subtitle: Text(
-                        '${cantidad(detalles[i]['cantidad'])} ${detalles[i]['tipo_venta'] ?? 'unidad'}'
+                        '${cantidadConUnidad(detalles[i]['cantidad'], detalles[i]['tipo_venta'])}'
                         ' × ${dinero(detalles[i]['precio_unitario'])}',
                       ),
                       trailing: detalles[i]['subtotal'] == null

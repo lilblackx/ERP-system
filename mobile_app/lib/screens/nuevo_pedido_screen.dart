@@ -804,26 +804,30 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
             ),
             const SizedBox(width: 16),
             Expanded(
-              child: ultimo
-                  ? ShadButton(
-                      expands: true,
-                      onPressed: _enviando ? null : _enviar,
-                      leading: _enviando
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                            )
-                          : const Icon(LucideIcons.send, size: 18),
-                      child: Text(_enviando ? 'Enviando...' : 'Enviar pedido',
-                          maxLines: 1, overflow: TextOverflow.ellipsis),
-                    )
-                  : ShadButton(
-                      expands: true,
-                      onPressed: () => _irA(_paso + 1),
-                      trailing: const Icon(LucideIcons.arrowRight, size: 18),
-                      child: const Text('Continuar', maxLines: 1, overflow: TextOverflow.ellipsis),
-                    ),
+              child: Align(
+                alignment: Alignment.centerRight,
+                heightFactor: 1,
+                child: ultimo
+                    ? ShadButton(
+                        expands: letraGrande(context),
+                        onPressed: _enviando ? null : _enviar,
+                        leading: _enviando
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(LucideIcons.send, size: 18),
+                        child: Text(_enviando ? 'Enviando...' : 'Enviar pedido',
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                      )
+                    : ShadButton(
+                        expands: letraGrande(context),
+                        onPressed: () => _irA(_paso + 1),
+                        trailing: const Icon(LucideIcons.arrowRight, size: 18),
+                        child: const Text('Continuar', maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ),
+              ),
             ),
           ],
         ),

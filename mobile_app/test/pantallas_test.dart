@@ -10,9 +10,11 @@ import 'package:nexoerp_vendedores/screens/clientes_screen.dart';
 import 'package:nexoerp_vendedores/screens/facturas_screen.dart';
 import 'package:nexoerp_vendedores/screens/inventario_screen.dart';
 import 'package:nexoerp_vendedores/screens/pedido_detalle_screen.dart';
+import 'package:nexoerp_vendedores/screens/pedidos_screen.dart';
 import 'package:nexoerp_vendedores/screens/reportes_screen.dart';
 import 'package:nexoerp_vendedores/services/api_client.dart';
 import 'package:nexoerp_vendedores/services/session.dart';
+import 'package:nexoerp_vendedores/widgets/comunes.dart';
 import 'package:provider/provider.dart';
 
 import 'helpers/almacen_memoria.dart';
@@ -401,7 +403,7 @@ void main() {
       expect(find.text('Bodega El Sol'), findsOneWidget);
       expect(find.text('Enviado'), findsOneWidget);
       expect(find.text('Harina Pan'), findsOneWidget);
-      expect(find.text('2 bulto × \$24.00'), findsOneWidget);
+      expect(find.text('2 cajas × \$24.00'), findsOneWidget);
       expect(find.text(r'$48.00'), findsWidgets);
     });
 
@@ -668,5 +670,43 @@ void main() {
 
       expect(find.text(r'$1,250.00'), findsOneWidget);
     });
+  });
+  group('Pedidos', () {
+    testWidgets('arrastrar para refrescar actualiza tambien el resumen del mes', (tester) async {
+      var ventas = '0.00';
+      final servidor = _Servidor({
+        'GET /api/movil/pedidos': (_) => _json(_pagina([])),
+        'GET /api/movil/resumen': (_) => _json({
+              'ventas_mes': ventas,
+              'comision_mes': '0.00',
+              'vencidas_cantidad': 0,
+              'vencidas_total': '0.00',
+            }),
+      });
+      await _montar(tester, servidor, _pestana(const PedidosScreen()));
+      expect(find.text(r'$22.30'), findsNothing);
+
+      ventas = '22.30';
+      await tester.fling(
+          find.text('Aún no hay pedidos.\nToque «Nuevo pedido» para crear el primero.'), const Offset(0, 400), 1000);
+      await tester.pumpAndSettle();
+
+      expect(find.text(r'$22.30'), findsOneWidget);
+      expect(servidor.de('GET', '/api/movil/resumen').length, 2);
+    });
+  });
+
+  test('la cantidad de una linea lleva su unidad en singular o plural', () {
+    expect(cantidadConUnidad('1.00', 'unidad'), '1 unidad');
+    expect(cantidadConUnidad('5.00', 'unidad'), '5 unidades');
+    expect(cantidadConUnidad('1', 'bulto'), '1 caja');
+    expect(cantidadConUnidad('2', 'bulto'), '2 cajas');
+    expect(cantidadConUnidad('2.5', null), '2.5 unidades');
+  });
+
+  test('la condicion de pago se muestra con mayuscula y tilde', () {
+    expect(condicionDePago('contado'), 'Contado');
+    expect(condicionDePago('credito'), 'Crédito');
+    expect(condicionDePago(null), '-');
   });
 }

@@ -39,14 +39,7 @@ class PedidosScreenState extends State<PedidosScreen> {
   Map<String, dynamic>? _resumen;
   List<String> _cambios = const [];
 
-  @override
-  void initState() {
-    super.initState();
-    _cargarResumen();
-  }
-
   Future<void> recargar() async {
-    unawaited(_cargarResumen());
     await _listaKey.currentState?.recargar();
   }
 
@@ -61,6 +54,8 @@ class PedidosScreenState extends State<PedidosScreen> {
 
   Future<Map<String, dynamic>> _cargar(int pagina) async {
     final session = context.read<Session>();
+    // Cada recarga de la primera pagina (abrir, arrastrar para refrescar, cambiar de filtro) trae tambien el resumen
+    if (pagina == 1) unawaited(_cargarResumen());
     final data = await session.api.pedidos(estado: _estado.isEmpty ? null : _estado, pagina: pagina);
     if (pagina == 1 && _estado.isEmpty) unawaited(_revisarCambios(session, data));
     return data;

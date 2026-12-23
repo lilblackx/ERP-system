@@ -99,7 +99,7 @@ class _PedidoDetalleScreenState extends State<PedidoDetalleScreen> {
                     const SizedBox(height: 8),
                     FilaDato.texto('Fecha', fecha(pedido['fecha_creacion'])),
                     FilaDato.texto('Vendedor', pedido['vendedor']?['nombre'] ?? '-'),
-                    FilaDato.texto('Condición de pago', _capitalizar(pedido['condicion_pago'])),
+                    FilaDato.texto('Condición de pago', condicionDePago(pedido['condicion_pago'])),
                     if (pedido['observaciones'] != null) FilaDato.texto('Observaciones', pedido['observaciones']),
                     if (pedido['motivo'] != null) FilaDato.texto('Motivo', pedido['motivo']),
                     const ShadSeparator.horizontal(margin: EdgeInsets.symmetric(vertical: 6)),
@@ -128,7 +128,7 @@ class _PedidoDetalleScreenState extends State<PedidoDetalleScreen> {
                         style: const TextStyle(fontWeight: FontWeight.w500),
                       ),
                       subtitle: Text(
-                        '${cantidad(lineas[i]['cantidad'])} ${lineas[i]['tipo_venta'] ?? 'unidad'}'
+                        '${cantidadConUnidad(lineas[i]['cantidad'], lineas[i]['tipo_venta'])}'
                         '${lineas[i]['precio_unitario'] != null ? ' × ${dinero(lineas[i]['precio_unitario'])}' : ''}',
                       ),
                       trailing: Text(
@@ -205,10 +205,4 @@ class _DialogoAnularState extends State<_DialogoAnular> {
       ),
     );
   }
-}
-
-String _capitalizar(Object? valor) {
-  final texto = valor?.toString() ?? '';
-  if (texto.isEmpty) return '-';
-  return texto[0].toUpperCase() + texto.substring(1).toLowerCase();
 }
