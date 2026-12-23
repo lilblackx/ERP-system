@@ -41,3 +41,8 @@ mobile_app/windows/
 /FV-*.pdf
 /clientes.pdf
 test_results.log
+
+# Herramientas locales de Claude Code y skills instaladas (no son parte del proyecto)
+.agents/
+.claude/
+skills-lock.json
